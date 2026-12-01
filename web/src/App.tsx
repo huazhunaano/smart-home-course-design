@@ -2,7 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { api } from "./api";
 import { FloorPlan } from "./components/FloorPlan";
 import { DevicePanel } from "./components/DevicePanel";
-import type { Device, EventItem, Furniture, FurnitureType, Room, Scene } from "./types";
+import { ManageDialog } from "./components/ManageDialog";
+import type { Device, DeviceType, EventItem, Furniture, FurnitureType, Room, Scene } from "./types";
 import { useRealtime } from "./useRealtime";
 
 // 3D 场景体积较大，按需加载，避免拖慢首屏
@@ -33,6 +34,7 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [furniture, setFurniture] = useState<Furniture[]>([]);
   const [types, setTypes] = useState<FurnitureType[]>([]);
+  const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [env, setEnv] = useState<Env>(null);
   const [selectedRoom, setSelectedRoom] = useState("R2");
@@ -47,6 +49,7 @@ export default function App() {
   const [loadError, setLoadError] = useState("");
   const [logOpen, setLogOpen] = useState(false);
   const [view3d, setView3d] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
 
   const notify = useCallback((text: string, bad = false) => {
     setToast({ text, bad });
@@ -54,18 +57,26 @@ export default function App() {
     setEvents((prev) => [{ id: seq++, text, time: new Date().toLocaleTimeString(), bad }, ...prev].slice(0, 50));
   }, []);
 
+  const loadAll = useCallback(async () => {
+    const [r, d, f, t, dt, s] = await Promise.all([
+      api.rooms(), api.devices(), api.furniture(), api.furnitureTypes(), api.deviceTypes(), api.scenes(),
+    ]);
+    setRooms(r);
+    setDevices(d);
+    setFurniture(f);
+    setTypes(t);
+    setDeviceTypes(dt);
+    setScenes(s);
+    setSelectedRoom((prev) => (r.some((x) => x.id === prev) ? prev : (r[0]?.id ?? "")));
+    setSelectedDevice((prev) => (prev && d.some((x) => x.id === prev) ? prev : null));
+    setSelectedFurniture((prev) => (prev && f.some((x) => x.id === prev) ? prev : null));
+  }, []);
+
   useEffect(() => {
-    Promise.all([api.rooms(), api.devices(), api.furniture(), api.furnitureTypes(), api.scenes()])
-      .then(([r, d, f, t, s]) => {
-        setRooms(r);
-        setDevices(d);
-        setFurniture(f);
-        setTypes(t);
-        setScenes(s);
-      })
+    loadAll()
       .catch((e) => setLoadError(String(e.message || e)))
       .finally(() => setLoading(false));
-  }, []);
+  }, [loadAll]);
 
   useEffect(() => {
     api.env(selectedRoom)
@@ -87,6 +98,13 @@ export default function App() {
       const p = msg.data;
       setProgress(`场景执行 ${p.done}/${p.total}${p.failed ? `，失败 ${p.failed}` : ""}`);
       if (p.done === p.total) window.setTimeout(() => setProgress(""), 2600);
+    } else if (
+      msg.type.startsWith("device.") ||
+      msg.type.startsWith("room.") ||
+      msg.type.startsWith("furnitureType.") ||
+      msg.type.startsWith("furniture.")
+    ) {
+      loadAll().catch(() => undefined);
     }
   });
 
@@ -185,6 +203,10 @@ export default function App() {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.key === "Escape") {
+        if (manageOpen) {
+          setManageOpen(false);
+          return;
+        }
         if (view3d) {
           setView3d(false);
           return;
@@ -199,7 +221,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedFurniture, furniture, view3d]);
+  }, [selectedFurniture, furniture, view3d, manageOpen]);
 
   const onEnter3D = () => {
     if (!currentDevice) {
@@ -255,6 +277,7 @@ export default function App() {
           </div>
         </div>
         <div className="appbar-right">
+          <button className="btn small" onClick={() => setManageOpen(true)}>空间管理</button>
           <span className={online ? "pill online" : "pill"}><i className="pulse" />{online ? "实时在线" : "重连中"}</span>
         </div>
       </header>
@@ -391,6 +414,19 @@ export default function App() {
       </footer>
 
       {toast && <div className={toast.bad ? "toast bad" : "toast"}>{toast.text}</div>}
+
+      {manageOpen && (
+        <ManageDialog
+          rooms={rooms}
+          devices={devices}
+          furniture={furniture}
+          furnitureTypes={types}
+          deviceTypes={deviceTypes}
+          onClose={() => setManageOpen(false)}
+          onChanged={loadAll}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }

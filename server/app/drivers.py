@@ -72,6 +72,15 @@ class DriverRegistry:
     def get(self, device_id: str) -> SimulatedDriver | None:
         return self._drivers.get(device_id)
 
+    def register(self, device: dict) -> SimulatedDriver:
+        """设备实例新增后注册驱动，立即可被控制层寻址。"""
+        driver = SimulatedDriver(device)
+        self._drivers[device["id"]] = driver
+        return driver
+
+    def unregister(self, device_id: str) -> None:
+        self._drivers.pop(device_id, None)
+
     def all(self) -> dict[str, SimulatedDriver]:
         return self._drivers
 

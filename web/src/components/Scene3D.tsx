@@ -175,12 +175,17 @@ export function Scene3D(props: Props) {
     disposables.push(outlineGeo, outlineMat);
     scene.add(new THREE.Line(outlineGeo, outlineMat));
 
-    // 墙体：沿多边形每条边拉出矮墙，保持黑白线稿感
-    for (let i = 0; i < room.polygon.length; i++) {
-      const a = room.polygon[i];
-      const b = room.polygon[(i + 1) % room.polygon.length];
-      const ax = wx(a[0]), az = wz(a[1]);
-      const bx = wx(b[0]), bz = wz(b[1]);
+    // 墙体：优先使用房间墙段（可在空间管理中调整），缺省沿多边形每条边拉出矮墙
+    const wallSegs: number[][] =
+      room.walls && room.walls.length
+        ? room.walls
+        : room.polygon.map((p, i) => {
+            const q = room.polygon[(i + 1) % room.polygon.length];
+            return [p[0], p[1], q[0], q[1]];
+          });
+    for (const [axCm, azCm, bxCm, bzCm] of wallSegs) {
+      const ax = wx(axCm), az = wz(azCm);
+      const bx = wx(bxCm), bz = wz(bzCm);
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 0.01) continue;
       const wall = box(len, WALL_H, WALL_T, 0xdedede);

@@ -8,13 +8,16 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .control import ControlService
 from .drivers import DriverRegistry
+from .errors import DomainError
+from .inventory import InventoryService
 from .repository import Repository
 from .strategy import STRATEGIES, ClimatePolicy, SceneContext
 
@@ -25,6 +28,7 @@ DB_PATH = os.environ.get(
 
 repo = Repository(DB_PATH)
 drivers = DriverRegistry(repo)
+inventory = InventoryService(repo, drivers)
 _clients: set[WebSocket] = set()
 _clients_lock = asyncio.Lock()
 
@@ -57,10 +61,49 @@ class EnvIn(BaseModel):
     humidity: float = Field(ge=0, le=100)
 
 
+class RoomIn(BaseModel):
+    name: str
+    polygon: list[list[float]]
+    walls: list[list[float]] | None = None
+    sort: int | None = None
+
+
+class RoomPatch(BaseModel):
+    name: str | None = None
+    polygon: list[list[float]] | None = None
+    walls: list[list[float]] | None = None
+    sort: int | None = None
+
+
+class DeviceIn(BaseModel):
+    roomId: str
+    type: str
+    name: str | None = None
+    id: str | None = None
+
+
+class DevicePatch(BaseModel):
+    name: str | None = None
+    roomId: str | None = None
+
+
+class FurnitureTypeIn(BaseModel):
+    name: str
+    w: int
+    h: int
+    id: str | None = None
+
+
+class FurnitureTypePatch(BaseModel):
+    name: str | None = None
+    w: int | None = None
+    h: int | None = None
+
+
 class FurnitureIn(BaseModel):
     roomId: str
     typeId: str
-    name: str = "家具"
+    name: str | None = None
     x: float = 0
     y: float = 0
     rotation: int = 0
@@ -80,9 +123,15 @@ STATUS = {"DEVICE_NOT_FOUND": 404, "CAPABILITY_UNSUPPORTED": 400,
           "VALUE_OUT_OF_RANGE": 400, "DEVICE_TIMEOUT": 504, "VERSION_CONFLICT": 409,
           "DRIVER_ERROR": 500}
 
-app = FastAPI(title="SmartHome API", version="1.0")
+app = FastAPI(title="SmartHome API", version="1.1")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["*"], allow_headers=["*"])
+
+
+@app.exception_handler(DomainError)
+def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status,
+                        content={"detail": {"error": exc.code, "message": exc.message}})
 
 
 @app.get("/api/health")
@@ -90,14 +139,49 @@ def health():
     return {"ok": True, "devices": len(repo.list_devices()), "rooms": len(repo.list_rooms())}
 
 
+# ---------- 房间与墙体 ----------
 @app.get("/api/rooms")
 def rooms():
     return repo.list_rooms()
 
 
+@app.post("/api/rooms", status_code=201)
+async def room_add(body: RoomIn):
+    room = inventory.create_room(body.model_dump())
+    await broadcast({"type": "room.created", "data": room})
+    return room
+
+
+@app.patch("/api/rooms/{room_id}")
+async def room_patch(room_id: str, body: RoomPatch):
+    room = inventory.update_room(room_id, body.model_dump(exclude_unset=True))
+    await broadcast({"type": "room.updated", "data": room})
+    return room
+
+
+@app.delete("/api/rooms/{room_id}")
+async def room_delete(room_id: str):
+    result = inventory.delete_room(room_id)
+    await broadcast({"type": "room.deleted", "data": result})
+    return {"ok": True, **result}
+
+
+# ---------- 设备实例 ----------
+@app.get("/api/device-types")
+def device_types():
+    return inventory.device_types()
+
+
 @app.get("/api/devices")
 def devices(room_id: str | None = None):
     return repo.list_devices(room_id)
+
+
+@app.post("/api/devices", status_code=201)
+async def device_add(body: DeviceIn):
+    device = inventory.create_device(body.model_dump())
+    await broadcast({"type": "device.created", "data": device})
+    return device
 
 
 @app.get("/api/devices/{device_id}")
@@ -106,6 +190,20 @@ def device(device_id: str):
     if not d:
         raise HTTPException(404, "DEVICE_NOT_FOUND")
     return d
+
+
+@app.patch("/api/devices/{device_id}")
+async def device_patch(device_id: str, body: DevicePatch):
+    d = inventory.update_device(device_id, body.model_dump(exclude_unset=True))
+    await broadcast({"type": "device.updated", "data": d})
+    return d
+
+
+@app.delete("/api/devices/{device_id}")
+async def device_delete(device_id: str):
+    result = inventory.delete_device(device_id)
+    await broadcast({"type": "device.deleted", "data": result})
+    return {"ok": True, **result}
 
 
 @app.post("/api/devices/{device_id}/commands")
@@ -123,6 +221,7 @@ def state_logs(device_id: str, limit: int = 50):
     return repo.state_logs(device_id, min(max(limit, 1), 500))
 
 
+# ---------- 环境与场景 ----------
 @app.get("/api/env/latest")
 def env_latest(room_id: str | None = None):
     env = repo.latest_env(room_id)
@@ -156,34 +255,58 @@ async def trigger(scene_id: str):
     return {"sceneId": scene_id, "total": len(results), "failed": failed, "results": results}
 
 
+# ---------- 家具类型 ----------
 @app.get("/api/furniture-types")
 def furniture_types():
     return repo.furniture_types()
 
 
+@app.post("/api/furniture-types", status_code=201)
+async def furniture_type_add(body: FurnitureTypeIn):
+    item = inventory.create_furniture_type(body.model_dump())
+    await broadcast({"type": "furnitureType.created", "data": item})
+    return item
+
+
+@app.patch("/api/furniture-types/{type_id}")
+async def furniture_type_patch(type_id: str, body: FurnitureTypePatch):
+    item = inventory.update_furniture_type(type_id, body.model_dump(exclude_unset=True))
+    await broadcast({"type": "furnitureType.updated", "data": item})
+    return item
+
+
+@app.delete("/api/furniture-types/{type_id}")
+async def furniture_type_delete(type_id: str):
+    result = inventory.delete_furniture_type(type_id)
+    await broadcast({"type": "furnitureType.deleted", "data": result})
+    return {"ok": True, **result}
+
+
+# ---------- 家具实例 ----------
 @app.get("/api/furniture")
 def furniture(room_id: str | None = None):
     return repo.list_furniture(room_id)
 
 
-@app.post("/api/furniture")
-def furniture_add(body: FurnitureIn):
-    return repo.add_furniture(body.model_dump())
+@app.post("/api/furniture", status_code=201)
+async def furniture_add(body: FurnitureIn):
+    item = inventory.create_furniture(body.model_dump())
+    await broadcast({"type": "furniture.created", "data": item})
+    return item
 
 
 @app.patch("/api/furniture/{fid}")
-def furniture_patch(fid: str, body: FurniturePatch):
-    out = repo.update_furniture(fid, body.model_dump(exclude_none=True))
-    if out is None:
-        raise HTTPException(404, "FURNITURE_NOT_FOUND")
-    return out
+async def furniture_patch(fid: str, body: FurniturePatch):
+    item = inventory.update_furniture(fid, body.model_dump(exclude_unset=True))
+    await broadcast({"type": "furniture.updated", "data": item})
+    return item
 
 
 @app.delete("/api/furniture/{fid}")
-def furniture_delete(fid: str):
-    if not repo.delete_furniture(fid):
-        raise HTTPException(404, "FURNITURE_NOT_FOUND")
-    return {"ok": True}
+async def furniture_delete(fid: str):
+    result = inventory.delete_furniture(fid)
+    await broadcast({"type": "furniture.deleted", "data": result})
+    return {"ok": True, **result}
 
 
 @app.websocket("/ws/state")

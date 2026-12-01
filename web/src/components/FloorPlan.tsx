@@ -35,6 +35,14 @@ export function FloorPlan(props: Props) {
   const onCount = (roomId: string) =>
     devices.filter((d) => d.roomId === roomId && d.state?.power === true).length;
 
+  const wallsOf = (room: Room): number[][] =>
+    room.walls && room.walls.length
+      ? room.walls
+      : room.polygon.map((p, i) => {
+          const q = room.polygon[(i + 1) % room.polygon.length];
+          return [p[0], p[1], q[0], q[1]];
+        });
+
   const toSvg = (clientX: number, clientY: number): [number, number] => {
     const svg = svgRef.current;
     if (!svg) return [0, 0];
@@ -83,8 +91,8 @@ export function FloorPlan(props: Props) {
                 <polygon
                   points={pts}
                   fill={active ? "#eeeeee" : "#ffffff"}
-                  stroke={active ? "#111" : "#b5b5b5"}
-                  strokeWidth={active ? 3 : 1.5}
+                  stroke="#d8d8d8"
+                  strokeWidth={1}
                 />
                 <text x={b.x1 + 14} y={b.y1 + 24} className="room-label">
                   {room.name}
@@ -98,6 +106,25 @@ export function FloorPlan(props: Props) {
               </g>
             );
           })}
+
+          {[...rooms]
+            .sort((a, b) => Number(a.id === selectedRoom) - Number(b.id === selectedRoom))
+            .map((room) => (
+              <g key={`walls-${room.id}`} pointerEvents="none">
+                {wallsOf(room).map((w, i) => (
+                  <line
+                    key={i}
+                    x1={w[0]}
+                    y1={w[1]}
+                    x2={w[2]}
+                    y2={w[3]}
+                    stroke={room.id === selectedRoom ? "#111" : "#6f6f6f"}
+                    strokeWidth={room.id === selectedRoom ? 7 : 5}
+                    strokeLinecap="square"
+                  />
+                ))}
+              </g>
+            ))}
 
           {furniture.map((f) => {
             const t = typeMap.get(f.typeId);

@@ -26,7 +26,7 @@
 └─ README.md
 ```
 
-第 12–13 周迭代已完成：数据层、设备层、控制层、平面图与设备面板、状态同步；第 14 周起补场景策略与选做功能。
+第 12–13 周迭代已完成：数据层、设备层、控制层、平面图与设备面板、状态同步；第 14 周起补场景策略与选做功能；第 15 周补齐房间与墙体、设备实例、家具类型管理。
 
 ## 分支模型
 
@@ -67,6 +67,8 @@
 
 平面图交互：选中任一设备后，点击平面图标题栏的“3D 视图”，进入该设备附近的 Three.js 立体场景；拖动旋转、滚轮缩放、右键平移，按 Esc 或“退出 3D”返回平面图。2D 与 3D 共用同一份房间、家具与设备数据，状态经 WebSocket 同步。
 
+空间管理：点击顶栏“空间管理”打开弹层，可新增矩形房间（自动生成墙段）、重命名与删除房间；按设备类型新增设备、改名与换房、删除设备；维护家具类型的名称与默认尺寸，删除前检查引用。房间删除、类型删除均带引用约束，避免产生悬空数据。
+
 ## 设计参考
 
 前端交互与信息层级参考了以下开源智能家居项目，仅借鉴设计思路，未复制其代码：
@@ -87,9 +89,10 @@
 
 - `DeviceDriver.describe()` / `execute(cmd, timeout=1.0)` / `on_state(handler)`
 - `ControlService.send(cmd)` / `dispatch(plans, scene_id=None, on_progress=None)`
+- `InventoryService`：房间、设备、家具类型与家具实例的校验与增删改
 - `ISceneStrategy.evaluate(ctx) -> list[DeviceCommand]`
 - `ClimatePolicy.target_temp(season, indoor, outdoor, humidity) -> TempDecision`
-- `Repository.get_device / list_devices / save_state / append_state_log / transaction`
+- `Repository.get_device / list_devices / save_state / state_logs / transaction`
 
 ## 文档索引
 
@@ -124,7 +127,7 @@ npm run build          # 生成 web/dist，随后访问 http://127.0.0.1:8000
 
 ```bash
 cd server
-python -m pytest -q    # 16 个用例：策略、控制、仓储、REST
+python -m pytest -q    # 21 个用例：策略、控制、仓储、REST 与资产 CRUD
 ```
 
-最近一次结果：`16 passed`。回家场景 23 条命令全部成功，总耗时约 715 ms，单条平均 30.4 ms。
+最近一次结果：`21 passed`。回家场景 23 条命令全部成功，总耗时约 715 ms，单条平均 30.4 ms。

@@ -23,7 +23,8 @@ def now_iso() -> str:
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rooms (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, polygon TEXT NOT NULL, sort INTEGER NOT NULL
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, polygon TEXT NOT NULL,
+  walls TEXT, sort INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY, room_id TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL,
@@ -79,16 +80,25 @@ class Repository:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._seed()
 
     # ---------- 内部 ----------
+    def _migrate(self) -> None:
+        """兼容旧库：rooms 表补充 walls 列；旧数据读取时按多边形补齐。"""
+        columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(rooms)")}
+        if "walls" not in columns:
+            self._conn.execute("ALTER TABLE rooms ADD COLUMN walls TEXT")
+            self._conn.commit()
+
     def _seed(self) -> None:
         cur = self._conn.execute("SELECT COUNT(*) AS n FROM rooms")
         if cur.fetchone()["n"]:
             return
         for rid, name, polygon, sort in catalog.ROOMS:
-            self._conn.execute("INSERT INTO rooms VALUES (?,?,?,?)",
-                               (rid, name, json.dumps(polygon), sort))
+            self._conn.execute("INSERT INTO rooms VALUES (?,?,?,?,?)",
+                               (rid, name, json.dumps(polygon),
+                                json.dumps(catalog.walls_from_polygon(polygon)), sort))
         for fid, fname, w, h in catalog.FURNITURE_TYPES:
             self._conn.execute("INSERT INTO furniture_types VALUES (?,?,?,?)", (fid, fname, w, h))
         ts = now_iso()
@@ -120,12 +130,91 @@ class Repository:
                 self._conn.rollback()
                 raise
 
-    # ---------- 读 ----------
+    # ---------- 房间 ----------
+    @staticmethod
+    def _room_row(r: sqlite3.Row) -> dict:
+        polygon = json.loads(r["polygon"])
+        walls = json.loads(r["walls"]) if r["walls"] else catalog.walls_from_polygon(polygon)
+        return {"id": r["id"], "name": r["name"], "polygon": polygon,
+                "walls": walls, "sort": r["sort"]}
+
     def list_rooms(self) -> list[dict]:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM rooms ORDER BY sort").fetchall()
-        return [{"id": r["id"], "name": r["name"], "polygon": json.loads(r["polygon"])} for r in rows]
+            rows = self._conn.execute("SELECT * FROM rooms ORDER BY sort, id").fetchall()
+        return [self._room_row(r) for r in rows]
 
+    def get_room(self, room_id: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
+        return self._room_row(r) if r else None
+
+    def room_name_exists(self, name: str, exclude_id: str | None = None) -> bool:
+        with self._lock:
+            if exclude_id:
+                r = self._conn.execute("SELECT 1 FROM rooms WHERE name = ? AND id <> ?",
+                                       (name, exclude_id)).fetchone()
+            else:
+                r = self._conn.execute("SELECT 1 FROM rooms WHERE name = ?", (name,)).fetchone()
+        return r is not None
+
+    def next_room_id(self) -> str:
+        with self._lock:
+            rows = self._conn.execute("SELECT id FROM rooms").fetchall()
+        used = {r["id"] for r in rows}
+        nums = [int(rid[1:]) for rid in used if rid.startswith("R") and rid[1:].isdigit()]
+        n = max(nums, default=0) + 1
+        while f"R{n}" in used:
+            n += 1
+        return f"R{n}"
+
+    def next_room_sort(self) -> int:
+        with self._lock:
+            r = self._conn.execute("SELECT MAX(sort) AS s FROM rooms").fetchone()
+        return int(r["s"] or 0) + 1
+
+    def room_usage(self, room_id: str) -> dict:
+        with self._lock:
+            d = self._conn.execute("SELECT COUNT(*) AS n FROM devices WHERE room_id = ?",
+                                   (room_id,)).fetchone()["n"]
+            f = self._conn.execute("SELECT COUNT(*) AS n FROM furniture WHERE room_id = ?",
+                                   (room_id,)).fetchone()["n"]
+        return {"devices": d, "furniture": f}
+
+    def create_room(self, room: dict) -> dict:
+        with self.transaction() as c:
+            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?)",
+                      (room["id"], room["name"], json.dumps(room["polygon"]),
+                       json.dumps(room["walls"]), room["sort"]))
+        return self.get_room(room["id"])  # type: ignore[return-value]
+
+    def update_room(self, room_id: str, patch: dict) -> dict | None:
+        allowed = {"name": "name", "polygon": "polygon", "walls": "walls", "sort": "sort"}
+        sets, args = [], []
+        for key, col in allowed.items():
+            if key not in patch:
+                continue
+            value = patch[key]
+            if key in ("polygon", "walls"):
+                value = json.dumps(value)
+            sets.append(f"{col}=?")
+            args.append(value)
+        with self.transaction() as c:
+            if sets:
+                cur = c.execute(f"UPDATE rooms SET {','.join(sets)} WHERE id=?", (*args, room_id))
+                if cur.rowcount == 0:
+                    return None
+            else:
+                exists = c.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone()
+                if exists is None:
+                    return None
+        return self.get_room(room_id)
+
+    def delete_room(self, room_id: str) -> bool:
+        with self.transaction() as c:
+            cur = c.execute("DELETE FROM rooms WHERE id=?", (room_id,))
+        return cur.rowcount > 0
+
+    # ---------- 设备 ----------
     def list_devices(self, room_id: str | None = None) -> list[dict]:
         sql = ("SELECT d.*, s.state, s.version, s.updated_at FROM devices d "
                "JOIN device_states s ON s.device_id = d.id")
@@ -153,6 +242,52 @@ class Repository:
             "state": json.loads(r["state"]), "version": r["version"], "updatedAt": r["updated_at"],
         }
 
+    def device_exists(self, device_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM devices WHERE id = ?",
+                                      (device_id,)).fetchone() is not None
+
+    def create_device(self, device: dict) -> dict:
+        ts = now_iso()
+        payload = json.dumps(device["state"], ensure_ascii=False)
+        with self.transaction() as c:
+            c.execute("INSERT INTO devices VALUES (?,?,?,?,?,?)",
+                      (device["id"], device["roomId"], device["name"], device["type"],
+                       json.dumps(device["capabilities"], ensure_ascii=False), device["driver"]))
+            c.execute("INSERT INTO device_states VALUES (?,?,?,?)", (device["id"], payload, 1, ts))
+            c.execute("INSERT INTO state_logs(device_id,state,source,ts) VALUES (?,?,?,?)",
+                      (device["id"], payload, "register", ts))
+        return self.get_device(device["id"])  # type: ignore[return-value]
+
+    def update_device(self, device_id: str, patch: dict) -> dict | None:
+        allowed = {"name": "name", "roomId": "room_id"}
+        sets, args = [], []
+        for key, col in allowed.items():
+            if key in patch:
+                sets.append(f"{col}=?")
+                args.append(patch[key])
+        with self.transaction() as c:
+            if not sets:
+                if c.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone() is None:
+                    return None
+            else:
+                cur = c.execute(f"UPDATE devices SET {','.join(sets)} WHERE id=?",
+                                (*args, device_id))
+                if cur.rowcount == 0:
+                    return None
+        return self.get_device(device_id)
+
+    def delete_device(self, device_id: str) -> bool:
+        """删除设备及其状态与历史，并解绑引用它的家具。"""
+        with self.transaction() as c:
+            cur = c.execute("DELETE FROM devices WHERE id=?", (device_id,))
+            if cur.rowcount == 0:
+                return False
+            c.execute("DELETE FROM device_states WHERE device_id=?", (device_id,))
+            c.execute("DELETE FROM state_logs WHERE device_id=?", (device_id,))
+            c.execute("UPDATE furniture SET device_id=NULL WHERE device_id=?", (device_id,))
+        return True
+
     def state_logs(self, device_id: str, limit: int = 50) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
@@ -161,6 +296,7 @@ class Repository:
         return [{"id": r["id"], "deviceId": r["device_id"], "state": json.loads(r["state"]),
                  "source": r["source"], "ts": r["ts"]} for r in rows]
 
+    # ---------- 环境与场景 ----------
     def latest_env(self, room_id: str | None = None) -> dict | None:
         with self._lock:
             if room_id:
@@ -184,11 +320,54 @@ class Repository:
             rows = self._conn.execute("SELECT * FROM scenes ORDER BY rowid").fetchall()
         return [{"id": r["id"], "name": r["name"], "enabled": bool(r["enabled"])} for r in rows]
 
+    # ---------- 家具类型 ----------
     def furniture_types(self) -> list[dict]:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM furniture_types").fetchall()
+            rows = self._conn.execute("SELECT * FROM furniture_types ORDER BY rowid").fetchall()
         return [{"id": r["id"], "name": r["name"], "w": r["w"], "h": r["h"]} for r in rows]
 
+    def get_furniture_type(self, type_id: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM furniture_types WHERE id = ?",
+                                   (type_id,)).fetchone()
+        return {"id": r["id"], "name": r["name"], "w": r["w"], "h": r["h"]} if r else None
+
+    def furniture_type_usage(self, type_id: str) -> int:
+        with self._lock:
+            r = self._conn.execute("SELECT COUNT(*) AS n FROM furniture WHERE type_id = ?",
+                                   (type_id,)).fetchone()
+        return int(r["n"])
+
+    def create_furniture_type(self, item: dict) -> dict:
+        with self.transaction() as c:
+            c.execute("INSERT INTO furniture_types VALUES (?,?,?,?)",
+                      (item["id"], item["name"], item["w"], item["h"]))
+        return self.get_furniture_type(item["id"])  # type: ignore[return-value]
+
+    def update_furniture_type(self, type_id: str, patch: dict) -> dict | None:
+        allowed = {"name": "name", "w": "w", "h": "h"}
+        sets, args = [], []
+        for key, col in allowed.items():
+            if key in patch:
+                sets.append(f"{col}=?")
+                args.append(patch[key])
+        with self.transaction() as c:
+            if not sets:
+                if c.execute("SELECT 1 FROM furniture_types WHERE id=?", (type_id,)).fetchone() is None:
+                    return None
+            else:
+                cur = c.execute(f"UPDATE furniture_types SET {','.join(sets)} WHERE id=?",
+                                (*args, type_id))
+                if cur.rowcount == 0:
+                    return None
+        return self.get_furniture_type(type_id)
+
+    def delete_furniture_type(self, type_id: str) -> bool:
+        with self.transaction() as c:
+            cur = c.execute("DELETE FROM furniture_types WHERE id=?", (type_id,))
+        return cur.rowcount > 0
+
+    # ---------- 家具实例 ----------
     def list_furniture(self, room_id: str | None = None) -> list[dict]:
         sql = "SELECT * FROM furniture"
         args: tuple = ()
@@ -201,7 +380,7 @@ class Repository:
                  "name": r["name"], "x": r["x"], "y": r["y"], "rotation": r["rotation"],
                  "deviceId": r["device_id"]} for r in rows]
 
-    # ---------- 写 ----------
+    # ---------- 写：状态与家具 ----------
     def save_state(self, device_id: str, state: dict, expected_version: int, source: str) -> int:
         ts = now_iso()
         payload = json.dumps(state, ensure_ascii=False)

@@ -41,6 +41,28 @@ TYPE_CAPS = {
     "washer": ["power", "mode"],
 }
 
+TYPE_NAMES = {
+    "light": "灯",
+    "lock": "智能门锁",
+    "ac": "空调",
+    "curtain": "窗帘",
+    "thsensor": "温湿度传感器",
+    "presence": "人体传感器",
+    "lux": "光照传感器",
+    "tv": "电视",
+    "purifier": "空气净化器",
+    "robot": "扫地机器人",
+    "speaker": "音箱",
+    "hood": "油烟机",
+    "dishwasher": "洗碗机",
+    "ricecooker": "电饭煲",
+    "fridge": "冰箱",
+    "smoke": "烟感",
+    "socket": "智能插座",
+    "waterheater": "电热水器",
+    "washer": "洗衣机",
+}
+
 MODE_ENUMS = {
     "ac": ["cool", "heat", "fan", "dry", "auto"],
     "purifier": ["auto", "sleep", "high"],
@@ -147,3 +169,8 @@ SCENES = [
     ("sleep", "睡眠", 1),
     ("night", "起夜", 1),
 ]
+
+
+def walls_from_polygon(polygon: list[list[float]]) -> list[list[float]]:
+    """按房间多边形的闭合边生成墙段，每段为 [x1, y1, x2, y2]（cm）。"""
+    return [[a[0], a[1], b[0], b[1]] for a, b in zip(polygon, polygon[1:] + polygon[:1])]

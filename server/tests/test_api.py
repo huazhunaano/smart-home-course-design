@@ -51,3 +51,97 @@ def test_furniture_crud(client):
     assert moved["x"] == 50
     assert client.delete(f"/api/furniture/{fid}").status_code == 200
     assert client.delete(f"/api/furniture/{fid}").status_code == 404
+
+
+def test_room_walls_and_crud(client):
+    rooms = client.get("/api/rooms").json()
+    living = next(r for r in rooms if r["id"] == "R2")
+    assert len(living["walls"]) == len(living["polygon"]) == 4
+
+    body = {"name": "测试书房", "polygon": [[900, 600], [1100, 600], [1100, 780], [900, 780]]}
+    created = client.post("/api/rooms", json=body)
+    assert created.status_code == 201
+    room = created.json()
+    assert room["walls"][0] == [900, 600, 1100, 600]
+
+    bowtie = {"name": "测试自交", "polygon": [[900, 600], [1000, 700], [1000, 600], [900, 660]]}
+    assert client.post("/api/rooms", json=bowtie).status_code == 400
+
+    assert client.post("/api/rooms", json=body).status_code == 409
+    renamed = client.patch(f"/api/rooms/{room['id']}", json={"name": "测试书房 2"})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "测试书房 2"
+    assert client.delete(f"/api/rooms/{room['id']}").status_code == 200
+    assert client.delete(f"/api/rooms/{room['id']}").status_code == 404
+
+
+def test_room_delete_blocked_when_occupied(client):
+    r = client.delete("/api/rooms/R2")
+    assert r.status_code == 409
+    assert r.json()["detail"]["error"] == "ROOM_NOT_EMPTY"
+
+
+def test_device_crud_and_unbind(client):
+    room = client.post("/api/rooms", json={
+        "name": "测试设备房",
+        "polygon": [[1000, 40], [1180, 40], [1180, 200], [1000, 200]],
+    }).json()
+    types = client.get("/api/device-types").json()
+    assert any(t["type"] == "light" and t["capabilities"] for t in types)
+
+    created = client.post("/api/devices", json={
+        "roomId": room["id"], "type": "light", "name": "测试灯",
+    })
+    assert created.status_code == 201
+    device = created.json()
+    assert device["capabilities"] == ["power", "brightness", "colorTemp"]
+    assert device["state"]["power"] is False
+
+    cmd = client.post(f"/api/devices/{device['id']}/commands",
+                      json={"capability": "power", "value": True})
+    assert cmd.status_code == 200 and cmd.json()["ok"]
+
+    furniture = client.post("/api/furniture", json={
+        "roomId": room["id"], "typeId": "desk", "name": "测试桌", "deviceId": device["id"],
+    }).json()
+    moved = client.patch(f"/api/devices/{device['id']}",
+                         json={"name": "测试灯 2", "roomId": "R3"})
+    assert moved.status_code == 200
+    assert moved.json()["name"] == "测试灯 2" and moved.json()["roomId"] == "R3"
+
+    assert client.delete(f"/api/devices/{device['id']}").status_code == 200
+    assert client.get(f"/api/devices/{device['id']}").status_code == 404
+    assert client.post(f"/api/devices/{device['id']}/commands",
+                       json={"capability": "power", "value": True}).status_code == 404
+    bound = next(f for f in client.get("/api/furniture").json() if f["id"] == furniture["id"])
+    assert bound["deviceId"] is None
+
+    assert client.delete(f"/api/furniture/{furniture['id']}").status_code == 200
+    assert client.delete(f"/api/rooms/{room['id']}").status_code == 200
+
+
+def test_device_create_validation(client):
+    assert client.post("/api/devices", json={"roomId": "R2", "type": "unknown"}).status_code == 400
+    assert client.post("/api/devices", json={"roomId": "R99", "type": "light"}).status_code == 404
+
+
+def test_furniture_type_crud(client):
+    created = client.post("/api/furniture-types",
+                          json={"name": "测试柜", "w": 80, "h": 40})
+    assert created.status_code == 201
+    item = created.json()
+    patched = client.patch(f"/api/furniture-types/{item['id']}",
+                           json={"name": "测试柜 2", "h": 45})
+    assert patched.status_code == 200
+    assert patched.json()["name"] == "测试柜 2" and patched.json()["h"] == 45
+
+    furniture = client.post("/api/furniture", json={
+        "roomId": "R2", "typeId": item["id"], "name": "测试家具",
+    }).json()
+    in_use = client.delete(f"/api/furniture-types/{item['id']}")
+    assert in_use.status_code == 409
+    assert in_use.json()["detail"]["error"] == "FURNITURE_TYPE_IN_USE"
+
+    client.delete(f"/api/furniture/{furniture['id']}")
+    assert client.delete(f"/api/furniture-types/{item['id']}").status_code == 200
+    assert client.patch(f"/api/furniture-types/{item['id']}",
+                        json={"name": "不存在"}).status_code == 404

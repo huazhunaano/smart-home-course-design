@@ -1,4 +1,6 @@
-export type Room = { id: string; name: string; polygon: number[][] };
+export type Wall = [number, number, number, number];
+
+export type Room = { id: string; name: string; polygon: number[][]; walls?: Wall[]; sort?: number };
 
 export type DeviceState = Record<string, any>;
 
@@ -27,6 +29,14 @@ export type Furniture = {
 
 export type FurnitureType = { id: string; name: string; w: number; h: number };
 
+export type DeviceType = {
+  type: string;
+  name: string;
+  capabilities: string[];
+  modes: string[];
+  state: DeviceState;
+};
+
 export type Scene = { id: string; name: string; enabled: boolean };
 
 export type Result = {
@@ -36,6 +46,7 @@ export type Result = {
   error: string | null;
   latencyMs: number;
   attempts: number;
+  state?: DeviceState;
   version?: number;
 };
 
