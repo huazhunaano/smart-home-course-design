@@ -269,6 +269,19 @@ class InventoryService:
         return {"typeId": type_id}
 
     # ---------- 家具实例 ----------
+    def _validate_binding(self, device_id: str | None, room_id: str,
+                          exclude_fid: str | None = None) -> None:
+        if not device_id:
+            return
+        device = self.repo.get_device(device_id)
+        if device is None:
+            raise DomainError("DEVICE_NOT_FOUND", "绑定的设备不存在", 404)
+        if device["roomId"] != room_id:
+            raise DomainError("DEVICE_ROOM_MISMATCH", "设备与家具不在同一房间", 409)
+        for item in self.repo.list_furniture():
+            if item["id"] != exclude_fid and item["deviceId"] == device_id:
+                raise DomainError("DEVICE_ALREADY_BOUND", "该设备已绑定其他家具", 409)
+
     def create_furniture(self, data: dict) -> dict:
         room_id = data.get("roomId")
         if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
@@ -278,8 +291,7 @@ class InventoryService:
         if furniture_type is None:
             raise DomainError("FURNITURE_TYPE_NOT_FOUND", "家具类型不存在", 404)
         device_id = data.get("deviceId")
-        if device_id and not self.repo.device_exists(device_id):
-            raise DomainError("DEVICE_NOT_FOUND", "绑定的设备不存在", 404)
+        self._validate_binding(device_id, room_id)
         name = _name(data.get("name") or furniture_type["name"], "家具名称")
         x, y = _number(data.get("x", 0)), _number(data.get("y", 0))
         if not (0 <= x <= CANVAS_W and 0 <= y <= CANVAS_H):
@@ -292,14 +304,16 @@ class InventoryService:
         return self.repo.add_furniture(payload)
 
     def update_furniture(self, fid: str, data: dict) -> dict:
-        if "roomId" in data:
-            room_id = data["roomId"]
-            if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
-                raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
+        current = self.repo.get_furniture(fid)
+        if current is None:
+            raise DomainError("FURNITURE_NOT_FOUND", "家具不存在", 404)
+        room_id = data.get("roomId", current["roomId"])
+        if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
+            raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
+        device_id = data.get("deviceId", current["deviceId"])
+        self._validate_binding(device_id, room_id, exclude_fid=fid)
         if "name" in data:
             data = {**data, "name": _name(data["name"], "家具名称")}
-        if "deviceId" in data and data["deviceId"] and not self.repo.device_exists(data["deviceId"]):
-            raise DomainError("DEVICE_NOT_FOUND", "绑定的设备不存在", 404)
         furniture = self.repo.update_furniture(fid, data)
         if furniture is None:
             raise DomainError("FURNITURE_NOT_FOUND", "家具不存在", 404)

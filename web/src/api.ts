@@ -1,4 +1,16 @@
-import type { Device, DeviceType, Furniture, FurnitureType, Result, Room, Scene, Wall } from "./types";
+import type {
+  Device,
+  DeviceType,
+  EnvSample,
+  Furniture,
+  FurnitureType,
+  Result,
+  Room,
+  Scene,
+  SceneRun,
+  StateLog,
+  Wall,
+} from "./types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -31,14 +43,22 @@ export const api = {
     req<{ roomId: string; temperature: number; humidity: number; ts: string }>(
       "/api/env/latest" + (roomId ? `?room_id=${roomId}` : "")
     ),
+  envHistory: (roomId?: string, limit = 60) =>
+    req<EnvSample[]>(
+      `/api/env/history?limit=${limit}` + (roomId ? `&room_id=${roomId}` : "")
+    ),
   scenes: () => req<Scene[]>("/api/scenes"),
-  command: (deviceId: string, capability: string, value: unknown) =>
+  command: (deviceId: string, capability: string, value: unknown, requestId?: string) =>
     req<Result>(`/api/devices/${deviceId}/commands`, {
       method: "POST",
-      body: JSON.stringify({ capability, value }),
+      body: JSON.stringify({ capability, value, requestId }),
     }),
+  reconnect: (deviceId: string) =>
+    req<Result>(`/api/devices/${deviceId}/reconnect`, { method: "POST" }),
+  stateLogs: (deviceId: string, limit = 20) =>
+    req<StateLog[]>(`/api/devices/${deviceId}/state-logs?limit=${limit}`),
   trigger: (sceneId: string) =>
-    req<{ sceneId: string; total: number; failed: number }>(`/api/scenes/${sceneId}/trigger`, {
+    req<SceneRun>(`/api/scenes/${sceneId}/trigger`, {
       method: "POST",
     }),
 
@@ -66,6 +86,8 @@ export const api = {
 
   addFurniture: (body: Partial<Furniture> & { roomId: string; typeId: string }) =>
     req<Furniture>("/api/furniture", { method: "POST", body: JSON.stringify(body) }),
+  updateFurniture: (id: string, body: Partial<Furniture>) =>
+    req<Furniture>(`/api/furniture/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   moveFurniture: (id: string, x: number, y: number) =>
     req<Furniture>(`/api/furniture/${id}`, { method: "PATCH", body: JSON.stringify({ x, y }) }),
   rotateFurniture: (id: string, rotation: number) =>

@@ -39,6 +39,22 @@ export type DeviceType = {
 
 export type Scene = { id: string; name: string; enabled: boolean };
 
+export type EnvSample = {
+  id?: number;
+  roomId: string;
+  temperature: number;
+  humidity: number;
+  ts: string;
+};
+
+export type StateLog = {
+  id: number;
+  deviceId: string;
+  state: DeviceState;
+  source: string;
+  ts: string;
+};
+
 export type Result = {
   requestId: string;
   deviceId: string;
@@ -46,8 +62,17 @@ export type Result = {
   error: string | null;
   latencyMs: number;
   attempts: number;
+  capability?: string;
+  value?: unknown;
   state?: DeviceState;
   version?: number;
+};
+
+export type SceneRun = {
+  sceneId: string;
+  total: number;
+  failed: number;
+  results: Result[];
 };
 
 export type EventItem = { id: number; text: string; time: string; bad?: boolean };

@@ -190,7 +190,7 @@ button { cursor: pointer; }
 
 .plan-scroll { position: relative; flex: 1 1 auto; overflow: auto; }
 
-.plan { display: block; min-width: 100%; height: auto; }
+.plan { display: block; height: auto; margin: 0 auto; }
 
 .room-label { font-size: 20px; font-weight: 650; fill: #333; pointer-events: none; }
 .room-sub { font-size: 12px; fill: #8a8a8a; pointer-events: none; }
@@ -233,7 +233,7 @@ button { cursor: pointer; }
 
 .meta { color: #888; font-size: 11px; margin: 4px 0 10px; }
 .hint { color: var(--sub); font-size: 11px; margin: 8px 0 0; }
-.error { background: var(--soft); border-left: 3px solid var(--ink); padding: 6px 10px; font-size: 12px; }
+.error { background: var(--soft); border-left: 3px solid var(--ink); padding: 6px 10px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 .tile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 
@@ -459,6 +459,111 @@ button { cursor: pointer; }
 
 .icon-btn.strong { background: #111; border-color: #111; color: #fff; }
 .icon-btn.strong:hover { background: #000; border-color: #000; }
+
+/* ---------- 画墙与吸附 ---------- */
+.draw-bar {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 7px 10px; border-bottom: 1px solid var(--line);
+  background: var(--soft); font-size: 11px;
+}
+
+.draw-bar input {
+  width: 150px; padding: 5px 8px; border: 1px solid #d5d5d5;
+  border-radius: 6px; background: #fff;
+}
+
+.plan.drawing { cursor: crosshair; }
+
+.offline-tag {
+  font-size: 11px; fill: #999; font-weight: 600;
+  pointer-events: none; user-select: none;
+}
+
+.glyph.offline { color: #aaa; }
+.legend .dot.offline { background: #f4f4f4; border-color: #aaa; border-style: dashed; }
+
+/* ---------- 离线与时间线 ---------- */
+.offline-banner {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 10px; margin-bottom: 10px;
+  border: 1px dashed #bbb; border-radius: 8px;
+  background: #fafafa; font-size: 11px; color: var(--sub);
+}
+
+.offline-banner b { color: var(--ink); font-size: 12px; }
+.offline-banner .btn { align-self: flex-start; }
+
+.timeline { margin-top: 16px; }
+.timeline h4 { font-size: 11px; color: var(--sub); margin: 0 0 6px; letter-spacing: .06em; }
+
+.timeline-row {
+  display: flex; gap: 8px; align-items: baseline;
+  padding: 4px 0; border-bottom: 1px dashed #eee; font-size: 11px;
+}
+
+.timeline-row span { color: #999; white-space: nowrap; }
+.timeline-row b { white-space: nowrap; }
+.timeline-row em { font-style: normal; color: var(--sub); overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- 环境趋势 ---------- */
+.env-chart {
+  flex: 0 0 auto;
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 8px 10px;
+}
+
+.env-chart-head { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--sub); }
+.env-chart-head b { font-size: 12px; color: var(--ink); }
+.env-chart-svg { display: block; width: 100%; height: 96px; margin-top: 2px; }
+.env-chart-label { font-size: 9px; fill: #888; }
+.env-chart-empty { padding: 18px 0; text-align: center; font-size: 11px; color: #999; }
+
+.env-chart-legend {
+  display: flex; align-items: center; gap: 12px;
+  font-size: 10px; color: var(--sub);
+}
+
+.env-chart-legend .line {
+  display: inline-block; width: 16px; height: 0;
+  border-top: 2px solid #111; margin-right: 4px; vertical-align: middle;
+}
+.env-chart-legend .line.dashed { border-top-style: dashed; border-color: #999; }
+
+/* ---------- 场景执行明细 ---------- */
+.scene-report {
+  flex: 0 0 auto;
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--radius); overflow: hidden;
+}
+
+.scene-report-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  padding: 8px 10px; border-bottom: 1px solid var(--line);
+}
+
+.scene-report-head b { display: block; font-size: 12px; }
+.scene-report-head span { font-size: 10px; color: var(--sub); }
+
+.scene-report-list { max-height: 150px; overflow: auto; padding: 4px 10px 8px; }
+
+.scene-report-row {
+  display: grid;
+  grid-template-columns: 24px 1.4fr 1.4fr 1.2fr 1fr 60px;
+  gap: 6px; align-items: center;
+  padding: 4px 0; border-bottom: 1px dashed #eee;
+  font-size: 10px; color: var(--sub);
+}
+
+.scene-report-row b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-report-row.bad b, .scene-report-row.bad span:nth-child(4) { color: #111; text-decoration: underline; }
+.sr-index { color: #999; }
+.sr-rid { font-family: ui-monospace, Consolas, monospace; color: #aaa; }
+
+/* ---------- 家具示意图 ---------- */
+.chip { display: inline-flex; align-items: center; gap: 5px; }
+.chip svg { flex: 0 0 auto; }
+.manage-row > svg { flex: 0 0 auto; }
 
 /* ---------- 空间管理弹层 ---------- */
 .modal-mask {

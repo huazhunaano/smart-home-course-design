@@ -216,6 +216,15 @@ async def send_command(device_id: str, body: CommandIn):
     return result
 
 
+@app.post("/api/devices/{device_id}/reconnect")
+async def reconnect_device(device_id: str):
+    result = await control.reconnect(device_id)
+    if not result["ok"]:
+        code = str(result["error"]).split(":")[0]
+        raise HTTPException(STATUS.get(code, 400), detail=result)
+    return result
+
+
 @app.get("/api/devices/{device_id}/state-logs")
 def state_logs(device_id: str, limit: int = 50):
     return repo.state_logs(device_id, min(max(limit, 1), 500))
@@ -228,6 +237,11 @@ def env_latest(room_id: str | None = None):
     if not env:
         raise HTTPException(404, "NO_ENV_SAMPLE")
     return env
+
+
+@app.get("/api/env/history")
+def env_history(room_id: str | None = None, limit: int = 60):
+    return repo.env_history(room_id, min(max(limit, 2), 500))
 
 
 @app.post("/api/env")

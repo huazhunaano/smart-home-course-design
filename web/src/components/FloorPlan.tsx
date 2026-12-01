@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { Device, Furniture, FurnitureType, Room } from "../types";
 import { bbox, centroid, devicePositions } from "../layout";
 import { DeviceIcon } from "./icons";
@@ -15,35 +15,126 @@ type Props = {
   onSelectDevice: (id: string) => void;
   onSelectFurniture: (id: string) => void;
   onMoveFurniture: (id: string, x: number, y: number) => void;
+  onCreateRoom: (name: string, polygon: number[][]) => Promise<boolean>;
   onEnter3D: () => void;
 };
+
+type Pt = [number, number];
+
+const GRID = 10;
+const SNAP_POINT = 14;
+const SNAP_EDGE = 8;
+const SNAP_FURNITURE = 10;
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+const dist = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+function wallsOf(room: Room): number[][] {
+  return room.walls && room.walls.length
+    ? room.walls
+    : room.polygon.map((p, i) => {
+        const q = room.polygon[(i + 1) % room.polygon.length];
+        return [p[0], p[1], q[0], q[1]];
+      });
+}
+
+function projectToSegment(px: number, py: number, w: number[]): Pt {
+  const dx = w[2] - w[0];
+  const dy = w[3] - w[1];
+  const len2 = dx * dx + dy * dy;
+  if (!len2) return [w[0], w[1]];
+  const t = clamp(((px - w[0]) * dx + (py - w[1]) * dy) / len2, 0, 1);
+  return [w[0] + t * dx, w[1] + t * dy];
+}
+
+function snapPoint(raw: Pt, walls: number[][]): Pt {
+  let best: Pt | null = null;
+  let bestD = SNAP_POINT;
+  for (const w of walls) {
+    for (const p of [[w[0], w[1]], [w[2], w[3]]] as Pt[]) {
+      const d = dist(raw, p);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+  }
+  if (best) return best;
+
+  let edge: Pt | null = null;
+  let edgeD = SNAP_EDGE;
+  for (const w of walls) {
+    const p = projectToSegment(raw[0], raw[1], w);
+    const d = dist(raw, p);
+    if (d < edgeD) {
+      edgeD = d;
+      edge = p;
+    }
+  }
+  if (edge) return edge;
+
+  return [Math.round(raw[0] / GRID) * GRID, Math.round(raw[1] / GRID) * GRID];
+}
+
+function snapFurniture(x: number, y: number, w: number, h: number,
+                      walls: number[][], disable: boolean): Pt {
+  if (disable) return [Math.round(x), Math.round(y)];
+  let nx = Math.round(x / GRID) * GRID;
+  let ny = Math.round(y / GRID) * GRID;
+  let bestX = SNAP_FURNITURE;
+  let bestY = SNAP_FURNITURE;
+  let snapX = nx;
+  let snapY = ny;
+  for (const wall of walls) {
+    const vertical = Math.abs(wall[0] - wall[2]) < 1;
+    const horizontal = Math.abs(wall[1] - wall[3]) < 1;
+    if (vertical) {
+      for (const candidate of [wall[0], wall[0] - w]) {
+        const d = Math.abs(candidate - nx);
+        if (d < bestX) {
+          bestX = d;
+          snapX = candidate;
+        }
+      }
+    }
+    if (horizontal) {
+      for (const candidate of [wall[1], wall[1] - h]) {
+        const d = Math.abs(candidate - ny);
+        if (d < bestY) {
+          bestY = d;
+          snapY = candidate;
+        }
+      }
+    }
+  }
+  return [clamp(snapX, 0, 1200 - w), clamp(snapY, 0, 800 - h)];
+}
 
 export function FloorPlan(props: Props) {
   const { rooms, furniture, types, devices, selectedRoom, selectedDevice, selectedFurniture } = props;
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const finishing = useRef(false);
   const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
   const [hover, setHover] = useState<string | null>(null);
   const [hoverFurniture, setHoverFurniture] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
+  const [drawing, setDrawing] = useState(false);
+  const [points, setPoints] = useState<Pt[]>([]);
+  const pointsRef = useRef<Pt[]>([]);
+  const [roomName, setRoomName] = useState("");
   const typeMap = new Map(types.map((t) => [t.id, t]));
 
   const positions = useMemo(
     () => devicePositions(rooms, devices, furniture, types),
     [rooms, devices, furniture, types]
   );
+  const allWalls = useMemo(() => rooms.flatMap((r) => wallsOf(r)), [rooms]);
 
   const onCount = (roomId: string) =>
     devices.filter((d) => d.roomId === roomId && d.state?.power === true).length;
 
-  const wallsOf = (room: Room): number[][] =>
-    room.walls && room.walls.length
-      ? room.walls
-      : room.polygon.map((p, i) => {
-          const q = room.polygon[(i + 1) % room.polygon.length];
-          return [p[0], p[1], q[0], q[1]];
-        });
-
-  const toSvg = (clientX: number, clientY: number): [number, number] => {
+  const toSvg = (clientX: number, clientY: number): Pt => {
     const svg = svgRef.current;
     if (!svg) return [0, 0];
     const r = svg.getBoundingClientRect();
@@ -52,11 +143,120 @@ export function FloorPlan(props: Props) {
 
   const furniturePos = (f: Furniture) => (drag && drag.id === f.id ? { ...f, x: drag.x, y: drag.y } : f);
 
+  const startDrawing = () => {
+    setDrawing(true);
+    setPoints([]);
+    pointsRef.current = [];
+    setRoomName(`新房间 ${rooms.length + 1}`);
+    setDrag(null);
+  };
+
+  const cancelDrawing = () => {
+    setDrawing(false);
+    setPoints([]);
+    pointsRef.current = [];
+    finishing.current = false;
+  };
+
+  const finishDrawing = async (raw: Pt[] = pointsRef.current) => {
+    if (!drawing || finishing.current) return;
+    let cleaned = raw.filter((p, i) => i === 0 || dist(p, raw[i - 1]) > 6);
+    if (cleaned.length >= 2 && dist(cleaned[cleaned.length - 1], cleaned[0]) < 6) {
+      cleaned = cleaned.slice(0, -1);
+    }
+    if (cleaned.length < 3) return;
+    finishing.current = true;
+    setDrawing(false);
+    const ok = await props.onCreateRoom(roomName.trim() || `新房间 ${rooms.length + 1}`,
+                                        cleaned.map((p) => [p[0], p[1]]));
+    if (ok) {
+      setPoints([]);
+      pointsRef.current = [];
+    } else {
+      setDrawing(true);
+    }
+    finishing.current = false;
+  };
+
+  const handleSvgClick = (e: ReactMouseEvent<SVGSVGElement>) => {
+    if (!drawing) return;
+    const [x, y] = toSvg(e.clientX, e.clientY);
+    const p = snapPoint([x, y], allWalls);
+    if (pointsRef.current.length >= 3 && dist(p, pointsRef.current[0]) < SNAP_POINT) {
+      void finishDrawing();
+      return;
+    }
+    setPoints((prev) => {
+      const next = [...prev, p];
+      pointsRef.current = next;
+      return next;
+    });
+  };
+
+  const handleDoubleClick = (e: ReactMouseEvent<SVGSVGElement>) => {
+    if (!drawing) return;
+    e.preventDefault();
+    void finishDrawing();
+  };
+
+  const undoPoint = () => {
+    setPoints((prev) => {
+      const next = prev.slice(0, -1);
+      pointsRef.current = next;
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!drawing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        cancelDrawing();
+      }
+      if ((e.key === "Backspace" || e.key === "Delete") && pointsRef.current.length) {
+        e.preventDefault();
+        undoPoint();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawing]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const ratioX = (el.scrollLeft + px) / el.scrollWidth;
+      const ratioY = (el.scrollTop + py) / el.scrollHeight;
+      setScale((prev) => clamp(+(prev * (e.deltaY < 0 ? 1.1 : 0.9)).toFixed(2), 0.5, 2));
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          el.scrollLeft = ratioX * el.scrollWidth - px;
+          el.scrollTop = ratioY * el.scrollHeight - py;
+        });
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
   return (
     <div className="plan-wrap">
       <div className="plan-head">
-        <span>平面图 · 点击房间或设备查看</span>
+        <span>
+          {drawing
+            ? "画墙模式：单击落点，双击或点击首点闭合，Esc 取消"
+            : "平面图 · 点击房间或设备查看"}
+        </span>
         <div className="plan-tools">
+          {!drawing && (
+            <button className="icon-btn text" onClick={startDrawing}>画房间</button>
+          )}
           <button
             className={selectedDevice ? "icon-btn text strong" : "icon-btn text"}
             onClick={props.onEnter3D}
@@ -64,21 +264,34 @@ export function FloorPlan(props: Props) {
           >
             3D 视图
           </button>
-          <button className="icon-btn" onClick={() => setScale((s) => Math.max(0.7, +(s - 0.1).toFixed(2)))} aria-label="缩小">−</button>
+          <button className="icon-btn" onClick={() => setScale((s) => Math.max(0.5, +(s - 0.1).toFixed(2)))} aria-label="缩小">−</button>
           <span className="zoom">{Math.round(scale * 100)}%</span>
-          <button className="icon-btn" onClick={() => setScale((s) => Math.min(1.8, +(s + 0.1).toFixed(2)))} aria-label="放大">+</button>
+          <button className="icon-btn" onClick={() => setScale((s) => Math.min(2, +(s + 0.1).toFixed(2)))} aria-label="放大">+</button>
           <button className="icon-btn text" onClick={() => setScale(1)}>复位</button>
         </div>
       </div>
 
-      <div className="plan-scroll">
+      {drawing && (
+        <div className="draw-bar">
+          <input value={roomName} onChange={(e) => setRoomName(e.target.value)} placeholder="房间名称" />
+          <button className="btn small" disabled={points.length < 3} onClick={() => void finishDrawing()}>完成</button>
+          <button className="btn small" disabled={!points.length}
+                  onClick={undoPoint}>撤销一步</button>
+          <button className="btn small" onClick={cancelDrawing}>取消</button>
+          <span className="hint-inline">已落点 {points.length} 个 · 10 cm 网格与墙端点吸附</span>
+        </div>
+      )}
+
+      <div className="plan-scroll" ref={scrollRef}>
         <svg
           ref={svgRef}
-          className="plan"
+          className={drawing ? "plan drawing" : "plan"}
           viewBox="0 0 1200 800"
           width={`${scale * 100}%`}
           role="img"
           aria-label="户型平面图"
+          onClick={handleSvgClick}
+          onDoubleClick={handleDoubleClick}
         >
           <rect x="0" y="0" width="1200" height="800" fill="#fbfbfb" stroke="#dcdcdc" strokeWidth="2" />
           {rooms.map((room) => {
@@ -87,7 +300,16 @@ export function FloorPlan(props: Props) {
             const [cx, cy] = centroid(room.polygon);
             const b = bbox(room.polygon);
             return (
-              <g key={room.id} onClick={() => props.onSelectRoom(room.id)} style={{ cursor: "pointer" }}>
+              <g
+                key={room.id}
+                pointerEvents={drawing ? "none" : "auto"}
+                onClick={(e) => {
+                  if (drawing) return;
+                  e.stopPropagation();
+                  props.onSelectRoom(room.id);
+                }}
+                style={{ cursor: drawing ? "crosshair" : "pointer" }}
+              >
                 <polygon
                   points={pts}
                   fill={active ? "#eeeeee" : "#ffffff"}
@@ -126,6 +348,40 @@ export function FloorPlan(props: Props) {
               </g>
             ))}
 
+          {drawing && points.length > 0 && (
+            <g pointerEvents="none">
+              <polyline
+                points={points.map((p) => p.join(",")).join(" ")}
+                fill="none"
+                stroke="#111"
+                strokeWidth={2}
+                strokeDasharray="6 4"
+              />
+              {points.length >= 2 && (
+                <line
+                  x1={points[points.length - 1][0]}
+                  y1={points[points.length - 1][1]}
+                  x2={points[0][0]}
+                  y2={points[0][1]}
+                  stroke="#999"
+                  strokeWidth={1.5}
+                  strokeDasharray="3 4"
+                />
+              )}
+              {points.map((p, i) => (
+                <circle
+                  key={i}
+                  cx={p[0]}
+                  cy={p[1]}
+                  r={i === 0 ? 7 : 4}
+                  fill={i === 0 ? "#111" : "#fff"}
+                  stroke="#111"
+                  strokeWidth={2}
+                />
+              ))}
+            </g>
+          )}
+
           {furniture.map((f) => {
             const t = typeMap.get(f.typeId);
             const w = t?.w ?? 80;
@@ -137,8 +393,10 @@ export function FloorPlan(props: Props) {
             return (
               <g
                 key={f.id}
+                pointerEvents={drawing ? "none" : "auto"}
                 transform={`rotate(${f.rotation} ${cx} ${cy})`}
                 onPointerDown={(e) => {
+                  if (drawing) return;
                   e.stopPropagation();
                   (e.target as Element).setPointerCapture(e.pointerId);
                   props.onSelectFurniture(f.id);
@@ -147,17 +405,15 @@ export function FloorPlan(props: Props) {
                 onPointerMove={(e) => {
                   if (!drag || drag.id !== f.id) return;
                   const [mx, my] = toSvg(e.clientX, e.clientY);
-                  setDrag({
-                    id: f.id,
-                    x: Math.max(0, Math.min(1200 - w, mx - w / 2)),
-                    y: Math.max(0, Math.min(800 - h, my - h / 2)),
-                  });
+                  const [nx, ny] = snapFurniture(mx - w / 2, my - h / 2, w, h,
+                                                  allWalls, e.altKey);
+                  setDrag({ id: f.id, x: nx, y: ny });
                 }}
                 onPointerUp={() => {
                   if (drag && drag.id === f.id) props.onMoveFurniture(f.id, Math.round(drag.x), Math.round(drag.y));
                   setDrag(null);
                 }}
-                style={{ cursor: "grab" }}
+                style={{ cursor: drawing ? "crosshair" : "grab" }}
                 onMouseEnter={() => setHoverFurniture(f.id)}
                 onMouseLeave={() => setHoverFurniture(null)}
               >
@@ -184,32 +440,43 @@ export function FloorPlan(props: Props) {
           {devices.map((d) => {
             const [x, y] = positions.get(d.id) ?? [0, 0];
             const on = d.state?.power === true;
+            const offline = d.state?.online === false;
             const active = d.id === selectedDevice;
-            const showLabel = active || hover === d.id;
+            const showLabel = active || hover === d.id || offline;
             return (
               <g
                 key={d.id}
-                onClick={(e) => { e.stopPropagation(); props.onSelectDevice(d.id); }}
+                pointerEvents={drawing ? "none" : "auto"}
+                onClick={(e) => {
+                  if (drawing) return;
+                  e.stopPropagation();
+                  props.onSelectDevice(d.id);
+                }}
                 onMouseEnter={() => setHover(d.id)}
                 onMouseLeave={() => setHover(null)}
-                style={{ cursor: "pointer" }}
+                style={{ cursor: drawing ? "crosshair" : "pointer" }}
               >
                 <circle
                   cx={x}
                   cy={y}
                   r={active ? 22 : 18}
-                  fill={on ? "#111" : "#fff"}
-                  stroke={active ? "#111" : on ? "#111" : "#777"}
+                  fill={offline ? "#f4f4f4" : on ? "#111" : "#fff"}
+                  stroke={offline ? "#aaa" : active ? "#111" : on ? "#111" : "#777"}
                   strokeWidth={active ? 4 : 1.6}
+                  strokeDasharray={offline ? "3 3" : undefined}
                 />
-                <g transform={`translate(${x - 11},${y - 11})`} className={on ? "glyph on" : "glyph"}>
+                <g transform={`translate(${x - 11},${y - 11})`}
+                   className={offline ? "glyph offline" : on ? "glyph on" : "glyph"}>
                   <DeviceIcon type={d.type} size={22} />
                 </g>
+                {offline && (
+                  <text x={x} y={y + 32} textAnchor="middle" className="offline-tag">离线</text>
+                )}
                 {showLabel && (
                   <g>
-                    <rect x={x - 60} y={y - 50} width={120} height={22} rx={5} fill="#111" opacity="0.92" />
+                    <rect x={x - 60} y={y - 50} width={120} height="22" rx="5" fill="#111" opacity="0.92" />
                     <text x={x} y={y - 34} textAnchor="middle" className="device-tip">
-                      {d.name}
+                      {d.name}{offline ? " · 离线" : ""}
                     </text>
                   </g>
                 )}
@@ -222,7 +489,8 @@ export function FloorPlan(props: Props) {
       <div className="legend">
         <span><i className="dot on" /> 开启</span>
         <span><i className="dot" /> 关闭</span>
-        <span className="hint-inline">悬停设备显示名称</span>
+        <span><i className="dot offline" /> 离线</span>
+        <span className="hint-inline">拖拽家具吸附 10 cm；按住 Alt 临时关闭</span>
       </div>
     </div>
   );

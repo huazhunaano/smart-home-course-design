@@ -25,6 +25,7 @@ class SimulatedDriver:
         self.type = device["type"]
         self.caps = device["capabilities"]
         self._state = copy.deepcopy(device["state"])
+        self._state.setdefault("online", True)
         self._handlers: list[Callable[[str, dict], None]] = []
         self._lock = threading.Lock()
 
@@ -49,7 +50,9 @@ class SimulatedDriver:
                     "state": self.snapshot(), "latencyMs": int((time.perf_counter() - started) * 1000)}
         cap = cmd["capability"]
         with self._lock:
-            self._state[cap] = value
+            if cap != "__ping__":
+                self._state[cap] = value
+            self._state["online"] = True
             if cap == "power" and self.type == "ac":
                 self._state["currentTemp"] = self._state.get("currentTemp", 28)
             if cap == "targetTemp" and self.type == "ac" and value is not None:

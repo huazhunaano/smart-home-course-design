@@ -40,10 +40,15 @@ def test_idempotent(env):
 
 
 def test_timeout_retries(env):
-    _, control, _ = env
+    repo, control, _ = env
     res = run(control.send({"deviceId": "light.entry", "capability": "power", "value": True,
                             "requestId": "timeout-1"}))
     assert not res["ok"] and res["error"] == "DEVICE_TIMEOUT" and res["attempts"] == 3
+    assert repo.get_device("light.entry")["state"]["online"] is False
+
+    recovered = run(control.reconnect("light.entry"))
+    assert recovered["ok"] and recovered["state"]["online"] is True
+    assert repo.get_device("light.entry")["state"]["online"] is True
 
 
 def test_unsupported_and_range(env):

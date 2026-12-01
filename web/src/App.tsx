@@ -1,9 +1,22 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { FloorPlan } from "./components/FloorPlan";
 import { DevicePanel } from "./components/DevicePanel";
+import { EnvChart } from "./components/EnvChart";
+import { FurnitureTypeThumb } from "./components/FurnitureTypeThumb";
 import { ManageDialog } from "./components/ManageDialog";
-import type { Device, DeviceType, EventItem, Furniture, FurnitureType, Room, Scene } from "./types";
+import { SceneReport } from "./components/SceneReport";
+import type {
+  Device,
+  DeviceType,
+  EnvSample,
+  EventItem,
+  Furniture,
+  FurnitureType,
+  Room,
+  Scene,
+  SceneRun,
+} from "./types";
 import { useRealtime } from "./useRealtime";
 
 // 3D 场景体积较大，按需加载，避免拖慢首屏
@@ -22,6 +35,18 @@ function hasWebGL() {
 
 type Env = { temperature: number; humidity: number } | null;
 
+type CommandReq = {
+  deviceId: string;
+  capability: string;
+  value: unknown;
+  requestId: string;
+};
+
+function newRequestId() {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  return Math.random().toString(16).slice(2) + Date.now().toString(16);
+}
+
 const SCENE_DESC: Record<string, string> = {
   home: "开灯 · 空调 · 窗帘",
   away: "关灯 · 断电 · 清扫",
@@ -37,6 +62,9 @@ export default function App() {
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [env, setEnv] = useState<Env>(null);
+  const [envHistory, setEnvHistory] = useState<EnvSample[]>([]);
+  const [sceneRun, setSceneRun] = useState<{ sceneName: string; run: SceneRun } | null>(null);
+  const [retryCommand, setRetryCommand] = useState<CommandReq | null>(null);
   const [selectedRoom, setSelectedRoom] = useState("R2");
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [selectedFurniture, setSelectedFurniture] = useState<string | null>(null);
@@ -78,11 +106,28 @@ export default function App() {
       .finally(() => setLoading(false));
   }, [loadAll]);
 
+  const loadEnv = useCallback(async (roomId: string) => {
+    try {
+      const rows = await api.envHistory(roomId, 60);
+      setEnvHistory(rows);
+    } catch {
+      setEnvHistory([]);
+    }
+  }, []);
+
   useEffect(() => {
+    let cancelled = false;
     api.env(selectedRoom)
-      .then(setEnv)
-      .catch(() => api.env().then(setEnv).catch(() => setEnv(null)));
-  }, [selectedRoom]);
+      .then((value) => { if (!cancelled) setEnv(value); })
+      .catch(() => api.env().then((value) => { if (!cancelled) setEnv(value); })
+        .catch(() => { if (!cancelled) setEnv(null); }));
+    void loadEnv(selectedRoom);
+    const timer = window.setInterval(() => void loadEnv(selectedRoom), 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selectedRoom, loadEnv]);
 
   const online = useRealtime((msg) => {
     if (msg.type === "device.state") {
@@ -109,27 +154,51 @@ export default function App() {
   });
 
   const roomDevices = useMemo(() => devices.filter((d) => d.roomId === selectedRoom), [devices, selectedRoom]);
+  const roomFurniture = useMemo(() => furniture.filter((f) => f.roomId === selectedRoom), [furniture, selectedRoom]);
   const currentDevice = devices.find((d) => d.id === selectedDevice) ?? null;
   const currentFurniture = furniture.find((f) => f.id === selectedFurniture) ?? null;
   const roomOn = roomDevices.filter((d) => d.state?.power === true).length;
   const allOn = devices.filter((d) => d.state?.power === true).length;
 
-  const onCommand = async (deviceId: string, capability: string, value: unknown) => {
+  const onCommand = async (deviceId: string, capability: string, value: unknown,
+                           requestId?: string) => {
     setPending(true);
     setError(null);
+    const rid = requestId ?? newRequestId();
     const dev = devices.find((d) => d.id === deviceId);
+    setRetryCommand({ deviceId, capability, value, requestId: rid });
     try {
-      const res = await api.command(deviceId, capability, value);
+      const res = await api.command(deviceId, capability, value, rid);
       setDevices((prev) =>
         prev.map((d) => (d.id === deviceId ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version } : d))
       );
-      notify(`${dev?.name ?? deviceId} · ${capability} → ${String(value)}（${res.latencyMs} ms）`);
+      notify(`${dev?.name ?? deviceId} · ${capability} → ${String(value)}（${res.latencyMs} ms · ${rid.slice(0, 8)}）`);
     } catch (e: any) {
       const msg = String(e.message || e);
       setError(msg);
-      notify(`${dev?.name ?? deviceId} 失败：${msg}`, true);
+      notify(`${dev?.name ?? deviceId} 失败：${msg}（${rid.slice(0, 8)}）`, true);
     } finally {
       setPending(false);
+    }
+  };
+
+  const onRetry = () => {
+    if (!retryCommand) return;
+    void onCommand(retryCommand.deviceId, retryCommand.capability, retryCommand.value,
+                   retryCommand.requestId);
+  };
+
+  const onReconnect = async (deviceId: string) => {
+    const dev = devices.find((d) => d.id === deviceId);
+    try {
+      const res = await api.reconnect(deviceId);
+      setDevices((prev) =>
+        prev.map((d) => (d.id === deviceId ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version } : d))
+      );
+      setError(null);
+      notify(`${dev?.name ?? deviceId} 已重新连接`);
+    } catch (e: any) {
+      notify(`${dev?.name ?? deviceId} 重新连接失败：${String(e.message || e)}`, true);
     }
   };
 
@@ -138,7 +207,34 @@ export default function App() {
     setProgress(`场景 ${scene.name}：执行中`);
     try {
       const res = await api.trigger(scene.id);
+      setSceneRun({ sceneName: scene.name, run: res });
       notify(`场景「${scene.name}」完成：${res.total - res.failed}/${res.total}`);
+    } catch (e: any) {
+      notify(String(e.message || e), true);
+    }
+  };
+
+  const onCreateRoom = async (name: string, polygon: number[][]): Promise<boolean> => {
+    try {
+      const room = await api.addRoom({ name, polygon });
+      await loadAll();
+      setSelectedRoom(room.id);
+      setSelectedDevice(null);
+      setSelectedFurniture(null);
+      notify(`已创建房间「${room.name}」`);
+      return true;
+    } catch (e: any) {
+      notify(String(e.message || e), true);
+      return false;
+    }
+  };
+
+  const onBindFurniture = async (id: string, deviceId: string | null) => {
+    try {
+      const updated = await api.updateFurniture(id, { deviceId });
+      setFurniture((prev) => prev.map((f) => (f.id === id ? updated : f)));
+      const name = deviceId ? devices.find((d) => d.id === deviceId)?.name ?? deviceId : null;
+      notify(name ? `已绑定设备「${name}」` : "已解绑设备");
     } catch (e: any) {
       notify(String(e.message || e), true);
     }
@@ -187,7 +283,10 @@ export default function App() {
 
   const onDeleteFurniture = async (id: string) => {
     const f = furniture.find((x) => x.id === id);
-    if (!f || !window.confirm(`删除家具「${f.name}」？`)) return;
+    if (!f) return;
+    const bound = f.deviceId ? devices.find((d) => d.id === f.deviceId) : null;
+    const extra = bound ? `，同时解绑设备「${bound.name}」` : "";
+    if (!window.confirm(`删除家具「${f.name}」？${extra}`)) return;
     try {
       await api.deleteFurniture(id);
       setFurniture((prev) => prev.filter((x) => x.id !== id));
@@ -317,12 +416,24 @@ export default function App() {
           <h3>添加家具</h3>
           <div className="palette">
             {types.map((t) => (
-              <button key={t.id} className="chip" onClick={() => onAddFurniture(t.id)}>{t.name}</button>
+              <button key={t.id} className="chip" onClick={() => onAddFurniture(t.id)}>
+                <FurnitureTypeThumb typeId={t.id} size={24} />
+                <span>{t.name}</span>
+              </button>
             ))}
           </div>
         </aside>
 
         <section className="stage">
+          {sceneRun && (
+            <SceneReport
+              sceneName={sceneRun.sceneName}
+              run={sceneRun.run}
+              devices={devices}
+              onClose={() => setSceneRun(null)}
+            />
+          )}
+          <EnvChart samples={envHistory} roomName={rooms.find((r) => r.id === selectedRoom)?.name ?? selectedRoom} />
           <div className="metrics">
             <div className="metric">
               <span>室内环境</span>
@@ -368,8 +479,14 @@ export default function App() {
                 const d = devices.find((x) => x.id === id);
                 if (d) setSelectedRoom(d.roomId);
               }}
-              onSelectFurniture={(id) => { setSelectedFurniture(id); setSelectedDevice(null); }}
+              onSelectFurniture={(id) => {
+                setSelectedFurniture(id);
+                setSelectedDevice(null);
+                const f = furniture.find((x) => x.id === id);
+                if (f) setSelectedRoom(f.roomId);
+              }}
               onMoveFurniture={onMoveFurniture}
+              onCreateRoom={onCreateRoom}
               onEnter3D={onEnter3D}
             />
           )}
@@ -379,6 +496,7 @@ export default function App() {
           <DevicePanel
             device={currentDevice}
             roomDevices={roomDevices}
+            roomFurniture={roomFurniture}
             furniture={currentFurniture}
             onSelect={(id) => {
               if (!id) { setSelectedDevice(null); return; }
@@ -388,6 +506,10 @@ export default function App() {
               if (d) setSelectedRoom(d.roomId);
             }}
             onCommand={onCommand}
+            onRetry={onRetry}
+            onReconnect={onReconnect}
+            canRetry={!!retryCommand && retryCommand.deviceId === currentDevice?.id}
+            onBindFurniture={onBindFurniture}
             onRotateFurniture={onRotateFurniture}
             onDeleteFurniture={onDeleteFurniture}
             pending={pending}

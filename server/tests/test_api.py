@@ -36,6 +36,7 @@ def test_scene_trigger(client):
     assert r.status_code == 200
     body = r.json()
     assert body["total"] > 10 and body["failed"] == 0
+    assert body["results"][0]["capability"]
 
 
 def test_state_logs(client):
@@ -145,3 +146,49 @@ def test_furniture_type_crud(client):
     assert client.delete(f"/api/furniture-types/{item['id']}").status_code == 200
     assert client.patch(f"/api/furniture-types/{item['id']}",
                         json={"name": "不存在"}).status_code == 404
+
+
+def test_env_history(client):
+    client.post("/api/env", json={"roomId": "R3", "temperature": 25.5, "humidity": 60})
+    rows = client.get("/api/env/history", params={"room_id": "R3", "limit": 5}).json()
+    assert rows[-1]["temperature"] == 25.5
+    assert rows[-1]["humidity"] == 60
+    assert all(rows[i]["id"] < rows[i + 1]["id"] for i in range(len(rows) - 1))
+
+
+def test_furniture_binding_rules(client):
+    first = client.post("/api/furniture", json={
+        "roomId": "R2", "typeId": "sofa", "name": "绑定测试沙发", "deviceId": "light.living",
+    })
+    assert first.status_code == 201
+    furniture = first.json()
+
+    duplicate = client.post("/api/furniture", json={
+        "roomId": "R2", "typeId": "desk", "name": "重复绑定", "deviceId": "light.living",
+    })
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["error"] == "DEVICE_ALREADY_BOUND"
+
+    mismatch = client.patch(f"/api/furniture/{furniture['id']}",
+                            json={"deviceId": "light.dining"})
+    assert mismatch.status_code == 409
+    assert mismatch.json()["detail"]["error"] == "DEVICE_ROOM_MISMATCH"
+
+    unbound = client.patch(f"/api/furniture/{furniture['id']}", json={"deviceId": None})
+    assert unbound.status_code == 200 and unbound.json()["deviceId"] is None
+    assert client.delete(f"/api/furniture/{furniture['id']}").status_code == 200
+
+
+def test_offline_and_reconnect(client):
+    timeout = client.post("/api/devices/light.living/commands",
+                          json={"capability": "power", "value": True,
+                                "requestId": "timeout-api"})
+    assert timeout.status_code == 504
+    offline = client.get("/api/devices/light.living").json()
+    assert offline["state"]["online"] is False
+
+    recovered = client.post("/api/devices/light.living/reconnect")
+    assert recovered.status_code == 200
+    assert recovered.json()["state"]["online"] is True
+    online = client.get("/api/devices/light.living").json()
+    assert online["state"]["online"] is True

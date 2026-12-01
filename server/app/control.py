@@ -45,21 +45,20 @@ class ControlService:
         request_id = cmd.get("requestId") or uuid.uuid4().hex
         cached = self._idem.get(request_id)
         if cached and time.time() - cached[0] < 600:
-            return copy.deepcopy(cached[1])
+            current = self.repo.get_device(cmd["deviceId"])
+            if current is not None and current["state"].get("online", True):
+                return copy.deepcopy(cached[1])
 
         started = time.perf_counter()
         device = self.repo.get_device(cmd["deviceId"])
         if device is None:
-            return self._remember(request_id, self._fail(request_id, cmd["deviceId"], "DEVICE_NOT_FOUND",
-                                                         started, 0))
+            return self._fail(request_id, cmd["deviceId"], "DEVICE_NOT_FOUND", started, 0)
         ok, code, detail = validate_value(device["type"], cmd["capability"], cmd["value"])
         if not ok:
-            return self._remember(request_id, self._fail(request_id, device["id"], code, started, 0,
-                                                         detail))
+            return self._fail(request_id, device["id"], code, started, 0, detail)
         driver = self.drivers.get(device["id"])
         if driver is None:
-            return self._remember(request_id, self._fail(request_id, device["id"], "DRIVER_NOT_FOUND",
-                                                         started, 0))
+            return self._fail(request_id, device["id"], "DRIVER_NOT_FOUND", started, 0)
 
         full = {"requestId": request_id, "deviceId": device["id"],
                 "capability": cmd["capability"], "value": cmd["value"], "ts": time.time()}
@@ -77,27 +76,69 @@ class ControlService:
                 last_error = f"DRIVER_ERROR:{type(exc).__name__}"
                 break
             if not ack.get("ok"):
-                return self._remember(request_id, self._fail(request_id, device["id"],
-                                                             ack.get("error", "DEVICE_REJECTED"),
-                                                             started, attempts, None, ack.get("state")))
-            version = await self._persist(device["id"], ack["state"], device["version"],
+                return self._fail(request_id, device["id"], ack.get("error", "DEVICE_REJECTED"),
+                                  started, attempts, None, ack.get("state"))
+            state = {**ack["state"], "online": True}
+            version = await self._persist(device["id"], state, device["version"],
                                           cmd.get("source", "manual"))
             if version is None:
-                return self._remember(request_id, self._fail(request_id, device["id"],
-                                                             "VERSION_CONFLICT", started, attempts))
+                return self._fail(request_id, device["id"], "VERSION_CONFLICT", started, attempts)
             result = {
                 "requestId": request_id, "deviceId": device["id"], "ok": True, "error": None,
-                "state": ack["state"], "version": version,
+                "capability": cmd["capability"], "value": cmd["value"],
+                "state": state, "version": version,
                 "latencyMs": int((time.perf_counter() - started) * 1000), "attempts": attempts,
             }
             await self._emit({"type": "command.result", "data": result})
             await self._emit({"type": "device.state",
-                              "data": {"deviceId": device["id"], "state": ack["state"],
+                              "data": {"deviceId": device["id"], "state": state,
                                        "version": version, "ts": time.time()}})
             return self._remember(request_id, result)
 
-        return self._remember(request_id, self._fail(request_id, device["id"], last_error,
-                                                     started, attempts))
+        if last_error == "DEVICE_TIMEOUT":
+            snapshot = driver.snapshot() if hasattr(driver, "snapshot") else {}
+            offline = {**snapshot, "online": False}
+            version = await self._persist(device["id"], offline, device["version"], "system:offline")
+            if version is not None:
+                await self._emit({"type": "device.state",
+                                  "data": {"deviceId": device["id"], "state": offline,
+                                           "version": version, "ts": time.time()}})
+                return self._fail(request_id, device["id"], last_error, started, attempts,
+                                  state=offline, version=version)
+
+        return self._fail(request_id, device["id"], last_error, started, attempts)
+
+    async def reconnect(self, device_id: str) -> dict:
+        """探测设备并清除离线标记；用于设备面板的“重新连接”。"""
+        started = time.perf_counter()
+        request_id = uuid.uuid4().hex
+        device = self.repo.get_device(device_id)
+        if device is None:
+            return self._fail(request_id, device_id, "DEVICE_NOT_FOUND", started, 0)
+        driver = self.drivers.get(device_id)
+        if driver is None:
+            return self._fail(request_id, device_id, "DRIVER_NOT_FOUND", started, 0)
+        cmd = {"requestId": request_id, "deviceId": device_id,
+               "capability": "__ping__", "value": None, "ts": time.time()}
+        try:
+            ack = await driver.execute(cmd, self.timeout)
+        except asyncio.TimeoutError:
+            return self._fail(request_id, device_id, "DEVICE_TIMEOUT", started, 1)
+        except Exception as exc:
+            return self._fail(request_id, device_id, f"DRIVER_ERROR:{type(exc).__name__}",
+                              started, 1)
+        state = {**ack["state"], "online": True}
+        version = await self._persist(device_id, state, device["version"], "system:reconnect")
+        if version is None:
+            return self._fail(request_id, device_id, "VERSION_CONFLICT", started, 1)
+        result = {"requestId": request_id, "deviceId": device_id, "ok": True, "error": None,
+                  "capability": "reconnect", "value": True, "state": state, "version": version,
+                  "latencyMs": int((time.perf_counter() - started) * 1000), "attempts": 1}
+        await self._emit({"type": "command.result", "data": result})
+        await self._emit({"type": "device.state",
+                          "data": {"deviceId": device_id, "state": state,
+                                   "version": version, "ts": time.time()}})
+        return result
 
     async def _persist(self, device_id: str, state: dict, expected: int, source: str) -> int | None:
         try:
@@ -113,13 +154,16 @@ class ControlService:
 
     @staticmethod
     def _fail(request_id: str, device_id: str, error: str, started: float, attempts: int,
-              detail: str | None = None, state: dict | None = None) -> dict:
+              detail: str | None = None, state: dict | None = None,
+              version: int | None = None) -> dict:
         out = {"requestId": request_id, "deviceId": device_id, "ok": False, "error": error,
                "latencyMs": int((time.perf_counter() - started) * 1000), "attempts": attempts}
         if detail:
             out["detail"] = detail
         if state is not None:
             out["state"] = state
+        if version is not None:
+            out["version"] = version
         return out
 
     async def dispatch(self, plans: list[dict], *, scene_id: str | None = None,
@@ -131,6 +175,7 @@ class ControlService:
             cmd.setdefault("requestId", uuid.uuid4().hex)
             cmd["source"] = f"scene:{scene_id}" if scene_id else "scene"
             res = await self.send(cmd)
+            res = {**res, "capability": cmd["capability"], "value": cmd["value"]}
             results.append(res)
             if not res["ok"]:
                 failed += 1

@@ -1,13 +1,19 @@
 import { useEffect, useState } from "react";
-import type { Device, Furniture } from "../types";
+import { api } from "../api";
+import type { Device, DeviceState, Furniture, StateLog } from "../types";
 import { DeviceIcon } from "./icons";
 
 type Props = {
   device: Device | null;
   roomDevices: Device[];
+  roomFurniture: Furniture[];
   furniture: Furniture | null;
   onSelect: (id: string) => void;
   onCommand: (deviceId: string, capability: string, value: unknown) => Promise<void>;
+  onRetry?: () => void;
+  onReconnect?: (deviceId: string) => void;
+  canRetry?: boolean;
+  onBindFurniture?: (id: string, deviceId: string | null) => void;
   onRotateFurniture: (id: string) => void;
   onDeleteFurniture: (id: string) => void;
   pending: boolean;
@@ -52,10 +58,12 @@ const READ_CN: Record<string, string> = {
   currentTemp: "当前温度", pm25: "PM2.5", remainingTime: "剩余时间", battery: "电量",
   smoke: "烟雾", temperature: "温度", humidity: "湿度", lux: "光照", presence: "有人",
   idleSec: "无人时长", powerConsumption: "功率", lockState: "门锁", doorState: "门状态",
+  online: "在线",
 };
 
 function summary(d: Device): string {
   const s = d.state || {};
+  if (s.online === false) return "离线";
   if (d.type === "light") return s.power ? `开 · ${s.brightness}%` : "关闭";
   if (d.type === "ac") return s.power ? `${s.targetTemp}℃ · ${CN[s.mode] ?? s.mode}` : "关闭";
   if (d.type === "curtain") return `开合 ${s.position}%`;
@@ -75,15 +83,43 @@ function readValue(v: unknown): string {
   return String(v);
 }
 
+function changedFields(next: DeviceState, prev?: DeviceState): string[] {
+  const keys = Object.keys(next);
+  if (!prev) return keys.filter((k) => k !== "online").slice(0, 4);
+  return keys.filter((k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k])).slice(0, 4);
+}
+
+function sourceText(source: string): string {
+  if (source.startsWith("scene:")) return `场景 ${source.slice(6)}`;
+  if (source === "system:offline") return "离线标记";
+  if (source === "register") return "注册";
+  if (source === "seed") return "初始化";
+  return "手动";
+}
+
 export function DevicePanel(props: Props) {
-  const { device, roomDevices, furniture, onSelect, onCommand, pending, error } = props;
+  const { device, roomDevices, roomFurniture, furniture, onSelect, onCommand, pending, error } = props;
   const [draft, setDraft] = useState<Record<string, number>>({});
+  const [logs, setLogs] = useState<StateLog[]>([]);
 
   useEffect(() => {
     setDraft({});
-  }, [device?.id]);
+    setLogs([]);
+    if (!device) return;
+    let cancelled = false;
+    api.stateLogs(device.id, 20)
+      .then((rows) => { if (!cancelled) setLogs(rows); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [device?.id, device?.version]);
 
   if (furniture) {
+    const boundElsewhere = new Set(
+      roomFurniture
+        .filter((f) => f.id !== furniture.id && f.deviceId)
+        .map((f) => f.deviceId as string)
+    );
+    const options = roomDevices.filter((d) => !boundElsewhere.has(d.id));
     return (
       <div className="panel">
         <div className="panel-head">
@@ -91,6 +127,19 @@ export function DevicePanel(props: Props) {
           <span className="tag">家具</span>
         </div>
         <p className="meta">位置 {Math.round(furniture.x)}, {Math.round(furniture.y)} · 旋转 {furniture.rotation}°</p>
+        <div className="control">
+          <label>绑定设备</label>
+          <select
+            value={furniture.deviceId ?? ""}
+            onChange={(e) => props.onBindFurniture?.(furniture.id, e.target.value || null)}
+          >
+            <option value="">不绑定</option>
+            {options.map((d) => (
+              <option key={d.id} value={d.id}>{d.name}（{d.type}）</option>
+            ))}
+          </select>
+          <p className="hint">仅列出本房间未绑定其他家具的设备；绑定后设备标记跟随家具中心。</p>
+        </div>
         <div className="furniture-actions">
           <button className="btn" onClick={() => props.onRotateFurniture(furniture.id)}>
             旋转 90°
@@ -114,6 +163,7 @@ export function DevicePanel(props: Props) {
         <div className="tile-grid">
           {roomDevices.map((d) => {
             const on = d.state?.power === true;
+            const offline = d.state?.online === false;
             const canPower = d.capabilities.includes("power");
             return (
               <div key={d.id} className={on ? "tile on" : "tile"} onClick={() => onSelect(d.id)}>
@@ -123,7 +173,7 @@ export function DevicePanel(props: Props) {
                 {canPower && (
                   <button
                     className="tile-btn"
-                    disabled={pending}
+                    disabled={pending || offline}
                     onClick={(e) => {
                       e.stopPropagation();
                       onCommand(d.id, "power", !on);
@@ -142,8 +192,12 @@ export function DevicePanel(props: Props) {
   }
 
   const caps = device.capabilities;
-  const readonly = Object.entries(device.state || {}).filter(([k]) => !caps.includes(k));
+  const offline = device.state?.online === false;
+  const locked = pending || offline;
+  const readonly = Object.entries(device.state || {})
+    .filter(([k]) => !caps.includes(k) && k !== "online");
   const isOn = device.state?.power === true;
+  const updated = device.updatedAt ? new Date(device.updatedAt).toLocaleString() : "—";
 
   return (
     <div className="panel">
@@ -154,21 +208,40 @@ export function DevicePanel(props: Props) {
         </div>
         <div>
           <h3>{device.name}</h3>
-          <p className="meta">{device.id} · v{device.version}</p>
+          <p className="meta">{device.id} · v{device.version} · 更新 {updated}</p>
         </div>
       </div>
       <p className="hero-state">{summary(device)}</p>
-      {error && <p className="error">{error}</p>}
+      {offline && (
+        <div className="offline-banner">
+          <b>设备离线</b>
+          <span>连续超时后已标记离线，控件暂时禁用。</span>
+          {props.onReconnect && (
+            <button className="btn small" onClick={() => props.onReconnect?.(device.id)}>重新连接</button>
+          )}
+          {props.canRetry && props.onRetry && (
+            <button className="btn small" onClick={props.onRetry}>重试上一条命令</button>
+          )}
+        </div>
+      )}
+      {error && (
+        <div className="error">
+          <span>{error}</span>
+          {!offline && props.canRetry && props.onRetry && (
+            <button className="btn small" onClick={props.onRetry}>重试上一条命令</button>
+          )}
+        </div>
+      )}
 
       <div className="controls">
         {caps.includes("power") && (
-          <button className={isOn ? "power on" : "power"} disabled={pending} onClick={() => onCommand(device.id, "power", !isOn)}>
+          <button className={isOn ? "power on" : "power"} disabled={locked} onClick={() => onCommand(device.id, "power", !isOn)}>
             {isOn ? "关闭设备" : "打开设备"}
           </button>
         )}
 
         {caps.includes("lockState") && (
-          <button className="power" disabled={pending}
+          <button className="power" disabled={locked}
             onClick={() => onCommand(device.id, "lockState", device.state.lockState === "unlocked" ? "locked" : "unlocked")}>
             {device.state.lockState === "unlocked" ? "上锁" : "解锁"}
           </button>
@@ -177,7 +250,7 @@ export function DevicePanel(props: Props) {
         {caps.includes("mode") && (
           <div className="control">
             <label>模式</label>
-            <select value={device.state.mode} disabled={pending}
+            <select value={device.state.mode} disabled={locked}
               onChange={(e) => onCommand(device.id, "mode", e.target.value)}>
               {(MODES[device.type] ?? []).map((m) => <option key={m} value={m}>{CN[m] ?? m}</option>)}
             </select>
@@ -187,7 +260,7 @@ export function DevicePanel(props: Props) {
         {caps.includes("fanSpeed") && (
           <div className="control">
             <label>风速</label>
-            <select value={device.state.fanSpeed} disabled={pending}
+            <select value={device.state.fanSpeed} disabled={locked}
               onChange={(e) => onCommand(device.id, "fanSpeed", e.target.value)}>
               {(FANS[device.type] ?? ["low", "mid", "high"]).map((m) => <option key={m} value={m}>{CN[m] ?? m}</option>)}
             </select>
@@ -203,11 +276,11 @@ export function DevicePanel(props: Props) {
                 <label>{CN[c] ?? c}</label>
                 <b>{value}</b>
               </div>
-              <input type="range" min={lo} max={hi} value={value} disabled={pending}
+              <input type="range" min={lo} max={hi} value={value} disabled={locked}
                 onChange={(e) => setDraft({ ...draft, [c]: Number(e.target.value) })} />
               <div className="row">
                 <span className="hint">{lo} – {hi}</span>
-                <button className="btn small" disabled={pending}
+                <button className="btn small" disabled={locked}
                   onClick={() => onCommand(device.id, c, Number(value))}>应用</button>
               </div>
             </div>
@@ -228,6 +301,24 @@ export function DevicePanel(props: Props) {
           </div>
         </div>
       )}
+
+      <div className="timeline">
+        <h4>状态时间线</h4>
+        {logs.length === 0 ? (
+          <p className="hint">暂无状态记录</p>
+        ) : (
+          logs.map((log, i) => {
+            const fields = changedFields(log.state, logs[i + 1]?.state);
+            return (
+              <div className="timeline-row" key={log.id}>
+                <span>{new Date(log.ts).toLocaleTimeString()}</span>
+                <b>{sourceText(log.source)}</b>
+                <em>{fields.length ? fields.map((k) => `${k}=${readValue(log.state[k])}`).join("，") : "无字段变化"}</em>
+              </div>
+            );
+          })
+        )}
+      </div>
     </div>
   );
 }

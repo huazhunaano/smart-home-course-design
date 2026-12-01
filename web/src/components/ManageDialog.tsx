@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
 import type { Device, DeviceType, Furniture, FurnitureType, Room } from "../types";
+import { FurnitureTypeThumb } from "./FurnitureTypeThumb";
 
 type Props = {
   rooms: Room[];
@@ -296,6 +297,7 @@ export function ManageDialog(props: Props) {
               <div className="manage-list">
                 {furnitureTypes.map((item) => (
                   <div className="manage-row" key={item.id}>
+                    <FurnitureTypeThumb typeId={item.id} size={24} />
                     <span className="manage-id">{item.id}</span>
                     <input defaultValue={item.name} onBlur={(e) => renameFurnitureType(item, e.target.value)} />
                     <input className="num" type="number" defaultValue={item.w}

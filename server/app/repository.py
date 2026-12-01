@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import catalog
@@ -82,6 +82,34 @@ class Repository:
             self._conn.executescript(SCHEMA)
             self._migrate()
             self._seed()
+            self._backfill_env()
+
+    def _backfill_env(self) -> None:
+        """演示数据补齐：每个房间至少 8 条环境采样，便于展示历史曲线。"""
+        rooms = [r["id"] for r in self._conn.execute("SELECT id FROM rooms").fetchall()]
+        counts = {r["room_id"]: r["n"] for r in self._conn.execute(
+            "SELECT room_id, COUNT(*) AS n FROM env_samples GROUP BY room_id").fetchall()}
+        now = datetime.now(timezone.utc).astimezone()
+        changed = False
+        for idx, room_id in enumerate(rooms):
+            need = 8 - counts.get(room_id, 0)
+            if need <= 0:
+                continue
+            latest = self._conn.execute(
+                "SELECT temperature, humidity FROM env_samples WHERE room_id = ? "
+                "ORDER BY id DESC LIMIT 1", (room_id,)).fetchone()
+            base_t = latest["temperature"] if latest else 26.0
+            base_h = latest["humidity"] if latest else 55.0
+            for k in range(need, 0, -1):
+                ts = (now - timedelta(minutes=10 * k)).isoformat(timespec="seconds")
+                temp = round(base_t + ((k * 5 + idx * 3) % 7 - 3) * 0.2, 1)
+                hum = round(base_h + ((k * 5 + idx * 2) % 9 - 4) * 0.8, 1)
+                self._conn.execute(
+                    "INSERT INTO env_samples(room_id,temperature,humidity,ts) VALUES (?,?,?,?)",
+                    (room_id, temp, hum, ts))
+                changed = True
+        if changed:
+            self._conn.commit()
 
     # ---------- 内部 ----------
     def _migrate(self) -> None:
@@ -236,10 +264,12 @@ class Repository:
 
     @staticmethod
     def _device_row(r: sqlite3.Row) -> dict:
+        state = json.loads(r["state"])
+        state.setdefault("online", True)
         return {
             "id": r["id"], "roomId": r["room_id"], "name": r["name"], "type": r["type"],
             "capabilities": json.loads(r["capabilities"]), "driver": r["driver"],
-            "state": json.loads(r["state"]), "version": r["version"], "updatedAt": r["updated_at"],
+            "state": state, "version": r["version"], "updatedAt": r["updated_at"],
         }
 
     def device_exists(self, device_id: str) -> bool:
@@ -315,6 +345,19 @@ class Repository:
             c.execute("INSERT INTO env_samples(room_id,temperature,humidity,ts) VALUES (?,?,?,?)",
                       (room_id, temperature, humidity, now_iso()))
 
+    def env_history(self, room_id: str | None = None, limit: int = 60) -> list[dict]:
+        sql = "SELECT * FROM env_samples"
+        args: list = []
+        if room_id:
+            sql += " WHERE room_id = ?"
+            args.append(room_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [{"id": r["id"], "roomId": r["room_id"], "temperature": r["temperature"],
+                 "humidity": r["humidity"], "ts": r["ts"]} for r in reversed(rows)]
+
     def list_scenes(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM scenes ORDER BY rowid").fetchall()
@@ -379,6 +422,15 @@ class Repository:
         return [{"id": r["id"], "roomId": r["room_id"], "typeId": r["type_id"],
                  "name": r["name"], "x": r["x"], "y": r["y"], "rotation": r["rotation"],
                  "deviceId": r["device_id"]} for r in rows]
+
+    def get_furniture(self, fid: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM furniture WHERE id = ?", (fid,)).fetchone()
+        if not r:
+            return None
+        return {"id": r["id"], "roomId": r["room_id"], "typeId": r["type_id"],
+                "name": r["name"], "x": r["x"], "y": r["y"], "rotation": r["rotation"],
+                "deviceId": r["device_id"]}
 
     # ---------- 写：状态与家具 ----------
     def save_state(self, device_id: str, state: dict, expected_version: int, source: str) -> int:
