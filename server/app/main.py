@@ -104,8 +104,8 @@ class FurnitureIn(BaseModel):
     roomId: str
     typeId: str
     name: str | None = None
-    x: float = 0
-    y: float = 0
+    x: float | None = None
+    y: float | None = None
     rotation: int = 0
     deviceId: str | None = None
 
@@ -121,10 +121,20 @@ class FurniturePatch(BaseModel):
 
 STATUS = {"DEVICE_NOT_FOUND": 404, "CAPABILITY_UNSUPPORTED": 400,
           "VALUE_OUT_OF_RANGE": 400, "DEVICE_TIMEOUT": 504, "VERSION_CONFLICT": 409,
-          "DRIVER_ERROR": 500}
+          "DRIVER_ERROR": 500, "SCENE_DISABLED": 409}
+
+
+def _cors_origins() -> list[str]:
+    raw = os.environ.get("SMART_HOME_CORS", "")
+    if raw.strip():
+        return [item.strip() for item in raw.split(",") if item.strip()]
+    return [f"http://{host}:{port}"
+            for host in ("localhost", "127.0.0.1")
+            for port in (5173, 5174)]
+
 
 app = FastAPI(title="SmartHome API", version="1.1")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+app.add_middleware(CORSMiddleware, allow_origins=_cors_origins(),
                    allow_methods=["*"], allow_headers=["*"])
 
 
@@ -246,6 +256,8 @@ def env_history(room_id: str | None = None, limit: int = 60):
 
 @app.post("/api/env")
 def env_add(body: EnvIn):
+    if repo.get_room(body.roomId) is None:
+        raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
     repo.add_env(body.roomId, body.temperature, body.humidity)
     return repo.latest_env(body.roomId)
 
@@ -256,17 +268,33 @@ def scenes():
 
 
 @app.post("/api/scenes/{scene_id}/trigger")
-async def trigger(scene_id: str):
+async def trigger(scene_id: str, room_id: str | None = None):
     cls = STRATEGIES.get(scene_id)
-    if cls is None:
+    scene = repo.get_scene(scene_id)
+    if cls is None or scene is None:
         raise HTTPException(404, "SCENE_NOT_FOUND")
-    env = repo.latest_env("R2") or {"temperature": 28.0, "humidity": 55.0}
-    ctx = SceneContext(season=ClimatePolicy.season_of(), indoor=env["temperature"],
-                       outdoor=env["temperature"] + 3, humidity=env["humidity"])
+    if not scene["enabled"]:
+        raise DomainError("SCENE_DISABLED", f"场景「{scene['name']}」已停用", 409)
+    if room_id is not None and repo.get_room(room_id) is None:
+        raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
+    env = repo.latest_env(room_id)
+    if env is None:
+        if room_id is not None:
+            raise DomainError("NO_ENV_SAMPLE", "该房间暂无环境采样", 404)
+        env = {"roomId": None, "temperature": 26.0, "humidity": 55.0}
+    # 当前没有真实室外数据源：缺失时按室内值估算，并在响应中明确标记。
+    outdoor = env.get("outdoor")
+    outdoor_estimated = outdoor is None
+    outdoor_value = float(env["temperature"] if outdoor_estimated else outdoor)
+    ctx = SceneContext(season=ClimatePolicy.season_of(), indoor=float(env["temperature"]),
+                       outdoor=outdoor_value, humidity=float(env["humidity"]))
     plans = cls(repo).evaluate(ctx)
     results = await control.dispatch(plans, scene_id=scene_id)
     failed = sum(1 for r in results if not r["ok"])
-    return {"sceneId": scene_id, "total": len(results), "failed": failed, "results": results}
+    return {"sceneId": scene_id, "total": len(results), "failed": failed, "results": results,
+            "context": {"roomId": env.get("roomId"), "indoor": float(env["temperature"]),
+                        "outdoor": outdoor_value, "outdoorEstimated": outdoor_estimated,
+                        "season": ctx.season}}
 
 
 # ---------- 家具类型 ----------

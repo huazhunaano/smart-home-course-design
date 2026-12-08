@@ -131,8 +131,9 @@ export default function App() {
 
   const online = useRealtime((msg) => {
     if (msg.type === "device.state") {
-      const { deviceId, state, version } = msg.data;
-      setDevices((prev) => prev.map((d) => (d.id === deviceId ? { ...d, state, version } : d)));
+      const { deviceId, state, version, updatedAt } = msg.data;
+      setDevices((prev) => prev.map((d) =>
+        (d.id === deviceId ? { ...d, state, version, updatedAt: updatedAt ?? d.updatedAt } : d)));
       if (typeof state?.temperature === "number" && typeof state?.humidity === "number") {
         const dev = devices.find((d) => d.id === deviceId);
         if (dev?.roomId === selectedRoom) setEnv({ temperature: state.temperature, humidity: state.humidity });
@@ -170,7 +171,10 @@ export default function App() {
     try {
       const res = await api.command(deviceId, capability, value, rid);
       setDevices((prev) =>
-        prev.map((d) => (d.id === deviceId ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version } : d))
+        prev.map((d) => (d.id === deviceId
+          ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version,
+              updatedAt: res.updatedAt ?? d.updatedAt }
+          : d))
       );
       notify(`${dev?.name ?? deviceId} · ${capability} → ${String(value)}（${res.latencyMs} ms · ${rid.slice(0, 8)}）`);
     } catch (e: any) {
@@ -193,7 +197,10 @@ export default function App() {
     try {
       const res = await api.reconnect(deviceId);
       setDevices((prev) =>
-        prev.map((d) => (d.id === deviceId ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version } : d))
+        prev.map((d) => (d.id === deviceId
+          ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version,
+              updatedAt: res.updatedAt ?? d.updatedAt }
+          : d))
       );
       setError(null);
       notify(`${dev?.name ?? deviceId} 已重新连接`);
@@ -203,14 +210,21 @@ export default function App() {
   };
 
   const onTrigger = async (scene: Scene) => {
+    if (!scene.enabled) {
+      notify(`场景「${scene.name}」已停用`, true);
+      return;
+    }
     setError(null);
     setProgress(`场景 ${scene.name}：执行中`);
     try {
-      const res = await api.trigger(scene.id);
+      const res = await api.trigger(scene.id, selectedRoom);
       setSceneRun({ sceneName: scene.name, run: res });
       notify(`场景「${scene.name}」完成：${res.total - res.failed}/${res.total}`);
     } catch (e: any) {
       notify(String(e.message || e), true);
+    } finally {
+      // HTTP 已返回最终结果，不依赖 WebSocket 进度帧，断线时也不会卡在“执行中”。
+      setProgress("");
     }
   };
 
@@ -241,10 +255,12 @@ export default function App() {
   };
 
   const onMoveFurniture = async (id: string, x: number, y: number) => {
+    const before = furniture.find((f) => f.id === id);
     setFurniture((prev) => prev.map((f) => (f.id === id ? { ...f, x, y } : f)));
     try {
       await api.moveFurniture(id, x, y);
     } catch (e: any) {
+      if (before) setFurniture((prev) => prev.map((f) => (f.id === id ? before : f)));
       notify(String(e.message || e), true);
     }
   };
@@ -253,12 +269,11 @@ export default function App() {
     const t = types.find((x) => x.id === typeId);
     if (!t) return;
     try {
+      // 坐标交给后端按房间中心生成，避免固定 (60,60) 落到房间外。
       const created = await api.addFurniture({
         roomId: selectedRoom,
         typeId,
         name: t.name,
-        x: 60 + Math.round(Math.random() * 40),
-        y: 60 + Math.round(Math.random() * 40),
       });
       setFurniture((prev) => [...prev, created]);
       setSelectedFurniture(created.id);
@@ -277,6 +292,7 @@ export default function App() {
     try {
       await api.rotateFurniture(id, rotation);
     } catch (e: any) {
+      setFurniture((prev) => prev.map((x) => (x.id === id ? { ...x, rotation: f.rotation } : x)));
       notify(String(e.message || e), true);
     }
   };
@@ -383,11 +399,13 @@ export default function App() {
 
       <section className="scene-row">
         {scenes.map((s) => (
-          <button key={s.id} className="scene-card" onClick={() => onTrigger(s)}>
+          <button key={s.id} className={s.enabled ? "scene-card" : "scene-card disabled"}
+            disabled={!s.enabled} title={s.enabled ? undefined : "该场景已停用"}
+            onClick={() => onTrigger(s)}>
             <span className="scene-glyph">{s.name.slice(0, 1)}</span>
             <span className="scene-text">
               <b>{s.name}</b>
-              <em>{SCENE_DESC[s.id] ?? "一键执行"}</em>
+              <em>{s.enabled ? (SCENE_DESC[s.id] ?? "一键执行") : "已停用"}</em>
             </span>
           </button>
         ))}

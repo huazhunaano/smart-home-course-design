@@ -24,7 +24,7 @@ export function ManageDialog(props: Props) {
   const [busy, setBusy] = useState(false);
 
   const [roomName, setRoomName] = useState("");
-  const [shape, setShape] = useState({ x: 40, y: 40, w: 240, h: 180 });
+  const [shape, setShape] = useState({ x: 20, y: 660, w: 360, h: 130 });
 
   const [devRoom, setDevRoom] = useState(rooms[0]?.id ?? "");
   const [devType, setDevType] = useState(deviceTypes[0]?.type ?? "light");
@@ -105,12 +105,20 @@ export function ManageDialog(props: Props) {
     run(() => api.updateDevice(device.id, { name }), `已重命名为「${name}」`);
   };
 
-  const moveDevice = (device: Device, roomId: string) => {
-    if (!roomId || roomId === device.roomId) return;
-    run(
-      () => api.updateDevice(device.id, { roomId }),
-      `已移动「${device.name}」到「${roomMap.get(roomId)?.name ?? roomId}」`
-    );
+  const moveDevice = async (device: Device, roomId: string) => {
+    if (!roomId || roomId === device.roomId || busy) return;
+    setBusy(true);
+    try {
+      const moved = await api.updateDevice(device.id, { roomId });
+      await onChanged();
+      const unbound = moved.unboundFurniture?.length ?? 0;
+      notify(`已移动「${device.name}」到「${roomMap.get(roomId)?.name ?? roomId}」`
+        + (unbound ? `，解绑 ${unbound} 件家具` : ""));
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const removeDevice = (device: Device) => {

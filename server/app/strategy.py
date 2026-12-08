@@ -90,8 +90,13 @@ class HomeScene(SceneStrategy):
                 plans.append(self._cmd(dev, "brightness", 70 if dev["roomId"] != "R1" else 60))
         for dev in self._devices("ac"):
             plans.append(self._cmd(dev, "power", True))
-            plans.append(self._cmd(dev, "mode", "cool" if ctx.season == "summer" else "heat"))
-            plans.append(self._cmd(dev, "targetTemp", decision.target))
+            if ctx.season == "mild":
+                # 过渡季不制热也不制冷，改用送风与自然通风。
+                plans.append(self._cmd(dev, "mode", "fan"))
+                plans.append(self._cmd(dev, "fanSpeed", "mid"))
+            else:
+                plans.append(self._cmd(dev, "mode", "cool" if ctx.season == "summer" else "heat"))
+                plans.append(self._cmd(dev, "targetTemp", decision.target))
         for dev in self._devices("curtain", "R2"):
             plans.append(self._cmd(dev, "position", 100))
         for dev in self._devices("ricecooker"):
@@ -134,8 +139,11 @@ class SleepScene(SceneStrategy):
             plans.append(self._cmd(dev, "position", 0))
         for dev in self._devices("ac"):
             plans.append(self._cmd(dev, "power", True))
-            plans.append(self._cmd(dev, "mode", "cool" if ctx.season == "summer" else "heat"))
-            plans.append(self._cmd(dev, "targetTemp", decision.target))
+            if ctx.season == "mild":
+                plans.append(self._cmd(dev, "mode", "fan"))
+            else:
+                plans.append(self._cmd(dev, "mode", "cool" if ctx.season == "summer" else "heat"))
+                plans.append(self._cmd(dev, "targetTemp", decision.target))
             plans.append(self._cmd(dev, "fanSpeed", "low"))
         for dev in self._devices("purifier"):
             plans.append(self._cmd(dev, "power", True))

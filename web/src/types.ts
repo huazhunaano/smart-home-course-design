@@ -66,6 +66,7 @@ export type Result = {
   value?: unknown;
   state?: DeviceState;
   version?: number;
+  updatedAt?: string;
 };
 
 export type SceneRun = {
