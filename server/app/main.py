@@ -5,21 +5,27 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .climate import ClimateLoop
+from .config import load_config, scene_condition, update_config
 from .control import ControlService
 from .drivers import DriverRegistry
 from .errors import DomainError
 from .inventory import InventoryService
 from .repository import Repository
-from .strategy import STRATEGIES, ClimatePolicy, SceneContext
+from .strategy import (ClimatePolicy, SceneContext, build_strategy,
+                       check_conditions)
+from . import auth, transfer
 
 DB_PATH = os.environ.get(
     "SMART_HOME_DB",
@@ -47,6 +53,33 @@ async def broadcast(payload: dict) -> None:
 
 
 control = ControlService(repo, drivers, broadcast=broadcast)
+climate_loop = ClimateLoop(repo, control)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    task: asyncio.Task | None = None
+    if os.environ.get("SMART_HOME_SAMPLER", "on").lower() not in ("off", "0", "false"):
+        async def sampler() -> None:
+            while True:
+                try:
+                    cfg = load_config(repo)
+                    await climate_loop.tick()
+                    seconds = int((cfg.get("climate") or {}).get("sampleSeconds", 30))
+                    await asyncio.sleep(max(5, seconds))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    await asyncio.sleep(30)
+
+        task = asyncio.create_task(sampler())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 class CommandIn(BaseModel):
@@ -110,6 +143,22 @@ class FurnitureIn(BaseModel):
     deviceId: str | None = None
 
 
+class LoginIn(BaseModel):
+    password: str
+
+
+class CsvImportIn(BaseModel):
+    kind: str
+    content: str
+
+
+class ConfigIn(BaseModel):
+    climate: dict | None = None
+    sceneConditions: dict | None = None
+    customScenes: dict | None = None
+    logs: dict | None = None
+
+
 class FurniturePatch(BaseModel):
     roomId: str | None = None
     name: str | None = None
@@ -133,20 +182,54 @@ def _cors_origins() -> list[str]:
             for port in (5173, 5174)]
 
 
-app = FastAPI(title="SmartHome API", version="1.1")
+app = FastAPI(title="SmartHome API", version="1.2", lifespan=lifespan)
+PUBLIC_WRITE_PATHS = {"/api/auth/login"}
+
+
+@app.middleware("http")
+async def auth_guard(request: Request, call_next):
+    if (auth.auth_required()
+            and request.method not in ("GET", "HEAD", "OPTIONS")
+            and request.url.path not in PUBLIC_WRITE_PATHS
+            and not auth.is_authorized(request.headers.get("authorization"))):
+        return JSONResponse(status_code=401, content={
+            "detail": {"error": "UNAUTHORIZED", "message": "请先登录后再执行写操作"}})
+    return await call_next(request)
+
+
+# CORS 最后加入，保证 401 响应也带跨域头，前端能读到错误。
 app.add_middleware(CORSMiddleware, allow_origins=_cors_origins(),
                    allow_methods=["*"], allow_headers=["*"])
 
 
 @app.exception_handler(DomainError)
 def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
-    return JSONResponse(status_code=exc.status,
-                        content={"detail": {"error": exc.code, "message": exc.message}})
+    detail = {"error": exc.code, "message": exc.message}
+    if exc.details:
+        detail["details"] = exc.details
+    return JSONResponse(status_code=exc.status, content={"detail": detail})
 
 
 @app.get("/api/health")
 def health():
     return {"ok": True, "devices": len(repo.list_devices()), "rooms": len(repo.list_rooms())}
+
+
+@app.get("/api/auth/status")
+def auth_status():
+    return {"required": auth.auth_required(), "configured": auth.configured()}
+
+
+@app.post("/api/auth/login")
+def auth_login(body: LoginIn):
+    if not auth.auth_required():
+        return {"required": False, "token": None, "expiresAt": None}
+    if not auth.configured():
+        raise DomainError("AUTH_NOT_CONFIGURED", "服务端尚未配置登录口令", 503)
+    if not auth.verify_password(body.password):
+        raise DomainError("AUTH_FAILED", "口令错误", 401)
+    token, expires_at = auth.create_token()
+    return {"required": True, "token": token, "expiresAt": expires_at}
 
 
 # ---------- 房间与墙体 ----------
@@ -183,8 +266,8 @@ def device_types():
 
 
 @app.get("/api/devices")
-def devices(room_id: str | None = None):
-    return repo.list_devices(room_id)
+def devices(room_id: str | None = None, type: str | None = None, q: str | None = None):
+    return repo.list_devices(room_id, type, q)
 
 
 @app.post("/api/devices", status_code=201)
@@ -264,19 +347,43 @@ def env_add(body: EnvIn):
 
 @app.get("/api/scenes")
 def scenes():
-    return repo.list_scenes()
+    cfg = load_config(repo)
+    items = repo.list_scenes()
+    for sid, item in (cfg.get("customScenes") or {}).items():
+        items.append({"id": sid, "name": item.get("name", sid),
+                      "enabled": bool(item.get("enabled", True)), "custom": True})
+    return items
+
+
+def _presence_now() -> str:
+    states = [d["state"].get("presence") for d in repo.list_devices() if d["type"] == "presence"]
+    return "anyone" if any(bool(value) for value in states) else "nobody"
 
 
 @app.post("/api/scenes/{scene_id}/trigger")
-async def trigger(scene_id: str, room_id: str | None = None):
-    cls = STRATEGIES.get(scene_id)
+async def trigger(scene_id: str, room_id: str | None = None,
+                  presence: str | None = None, season: str | None = None,
+                  at: str | None = None):
+    cfg = load_config(repo)
     scene = repo.get_scene(scene_id)
-    if cls is None or scene is None:
+    custom = (cfg.get("customScenes") or {}).get(scene_id)
+    strategy = build_strategy(repo, scene_id, cfg)
+    if strategy is None or (scene is None and custom is None):
         raise HTTPException(404, "SCENE_NOT_FOUND")
-    if not scene["enabled"]:
+    if scene is not None and not scene["enabled"]:
         raise DomainError("SCENE_DISABLED", f"场景「{scene['name']}」已停用", 409)
+    if custom is not None and not custom.get("enabled", True):
+        raise DomainError("SCENE_DISABLED", f"场景「{custom.get('name', scene_id)}」已停用", 409)
     if room_id is not None and repo.get_room(room_id) is None:
         raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
+    if presence is not None and presence not in ("anyone", "nobody"):
+        raise DomainError("INVALID_PRESENCE", "presence 只能取 anyone/nobody", 400)
+    if season is not None and season not in ("summer", "winter", "mild"):
+        raise DomainError("INVALID_SEASON", "season 只能取 summer/winter/mild", 400)
+    try:
+        now = datetime.fromisoformat(at) if at else datetime.now()
+    except ValueError as exc:
+        raise DomainError("INVALID_TIME", f"at 不是合法的 ISO 时间：{at}", 400) from exc
     env = repo.latest_env(room_id)
     if env is None:
         if room_id is not None:
@@ -286,15 +393,73 @@ async def trigger(scene_id: str, room_id: str | None = None):
     outdoor = env.get("outdoor")
     outdoor_estimated = outdoor is None
     outdoor_value = float(env["temperature"] if outdoor_estimated else outdoor)
-    ctx = SceneContext(season=ClimatePolicy.season_of(), indoor=float(env["temperature"]),
-                       outdoor=outdoor_value, humidity=float(env["humidity"]))
-    plans = cls(repo).evaluate(ctx)
+    ctx = SceneContext(
+        season=season or ClimatePolicy.season_of(now.month),
+        indoor=float(env["temperature"]), outdoor=outdoor_value,
+        humidity=float(env["humidity"]),
+        presence=presence or _presence_now(), now=now,
+    )
+    condition = scene_condition(cfg, scene_id)
+    allowed, gate_reason = check_conditions(condition, ctx)
+    plans = strategy.evaluate(ctx)
+    climate_decision = strategy.climate_decision(ctx)
+    reason = gate_reason if not allowed else (
+        climate_decision.reason if climate_decision else "场景条件满足，执行动作集")
+    decision = {
+        "allowed": allowed, "reason": reason, "condition": condition,
+        "season": ctx.season, "indoor": ctx.indoor, "outdoor": ctx.outdoor,
+        "outdoorEstimated": outdoor_estimated, "humidity": ctx.humidity,
+        "presence": ctx.presence,
+        "targetTemp": climate_decision.target if climate_decision else None,
+        "hysteresis": climate_decision.hysteresis if climate_decision else None,
+    }
+    context = {"roomId": env.get("roomId"), "indoor": ctx.indoor, "outdoor": ctx.outdoor,
+               "outdoorEstimated": outdoor_estimated, "season": ctx.season}
+    if not allowed:
+        skipped = [{"deviceId": p["deviceId"], "capability": p["capability"],
+                    "reason": gate_reason} for p in plans]
+        return {"sceneId": scene_id, "total": 0, "planned": len(plans), "failed": 0,
+                "results": [], "skipped": skipped, "decision": decision, "context": context}
     results = await control.dispatch(plans, scene_id=scene_id)
     failed = sum(1 for r in results if not r["ok"])
-    return {"sceneId": scene_id, "total": len(results), "failed": failed, "results": results,
-            "context": {"roomId": env.get("roomId"), "indoor": float(env["temperature"]),
-                        "outdoor": outdoor_value, "outdoorEstimated": outdoor_estimated,
-                        "season": ctx.season}}
+    return {"sceneId": scene_id, "total": len(results), "planned": len(plans),
+            "failed": failed, "results": results, "skipped": [],
+            "decision": decision, "context": context}
+
+
+# ---------- 运行配置与温控闭环 ----------
+@app.get("/api/config")
+def config_get():
+    return {"config": load_config(repo)}
+
+
+@app.put("/api/config")
+async def config_put(body: ConfigIn):
+    patch = body.model_dump(exclude_none=True)
+    cfg, changed = update_config(repo, patch, actor="owner")
+    if "logs" in changed:
+        logs = cfg.get("logs") or {}
+        repo.prune_logs(int(logs.get("retentionDays", 7)), int(logs.get("maxRows", 100000)))
+    await broadcast({"type": "config.changed", "data": {"changed": changed, "config": cfg}})
+    return {"changed": changed, "config": cfg}
+
+
+@app.get("/api/config/audit")
+def config_audit(limit: int = 20):
+    return repo.config_audit(min(max(limit, 1), 200))
+
+
+@app.get("/api/climate/decisions")
+def climate_decisions(device_id: str | None = None, limit: int = 50):
+    return repo.climate_decisions(device_id, min(max(limit, 1), 500))
+
+
+@app.post("/api/climate/tick")
+async def climate_tick(season: str | None = None):
+    if season is not None and season not in ("summer", "winter", "mild"):
+        raise DomainError("INVALID_SEASON", "season 只能取 summer/winter/mild", 400)
+    decisions = await climate_loop.tick(season=season)
+    return {"season": season or ClimatePolicy.season_of(), "decisions": decisions}
 
 
 # ---------- 家具类型 ----------
@@ -326,8 +491,9 @@ async def furniture_type_delete(type_id: str):
 
 # ---------- 家具实例 ----------
 @app.get("/api/furniture")
-def furniture(room_id: str | None = None):
-    return repo.list_furniture(room_id)
+def furniture(room_id: str | None = None, type_id: str | None = None,
+              q: str | None = None):
+    return repo.list_furniture(room_id, type_id, q)
 
 
 @app.post("/api/furniture", status_code=201)
@@ -351,8 +517,51 @@ async def furniture_delete(fid: str):
     return {"ok": True, **result}
 
 
+# ---------- 导入导出 ----------
+def _refresh_drivers() -> None:
+    for device in repo.list_devices():
+        drivers.unregister(device["id"])
+        drivers.register(device)
+
+
+@app.get("/api/export")
+def export_all():
+    return repo.export_snapshot()
+
+
+@app.get("/api/export/{kind}.csv")
+def export_csv(kind: str):
+    content = transfer.export_csv(repo, kind)
+    return Response(content=content, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{kind}.csv"'})
+
+
+@app.post("/api/import")
+async def import_json(payload: dict = Body(...)):
+    counts = transfer.import_payload(repo, payload)
+    _refresh_drivers()
+    await broadcast({"type": "data.imported", "data": counts})
+    return {"ok": True, **counts}
+
+
+@app.post("/api/import/csv")
+async def import_csv(body: CsvImportIn):
+    payload = transfer.parse_csv(body.kind, body.content)
+    counts = transfer.import_payload(repo, payload, include_state=False)
+    if body.kind == "devices":
+        _refresh_drivers()
+    await broadcast({"type": "data.imported", "data": counts})
+    return {"ok": True, **counts}
+
+
 @app.websocket("/ws/state")
 async def ws_state(ws: WebSocket):
+    if auth.auth_required():
+        token = ws.query_params.get("token", "")
+        if not auth.is_authorized(f"Bearer {token}"):
+            await ws.accept()
+            await ws.close(code=1008)
+            return
     await ws.accept()
     async with _clients_lock:
         _clients.add(ws)

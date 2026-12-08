@@ -26,7 +26,7 @@
 └─ README.md
 ```
 
-第 12–13 周迭代已完成：数据层、设备层、控制层、平面图与设备面板、状态同步；第 14 周起补场景策略与选做功能；第 15 周检查二补齐房间自由绘制、吸附、设备绑定、历史曲线与离线恢复。
+第 12–13 周迭代已完成：数据层、设备层、控制层、平面图与设备面板、状态同步；第 14 周起补场景策略与选做功能；第 15 周检查二补齐房间自由绘制、吸附、设备绑定、历史曲线与离线恢复；Gate 2 补齐搜索筛选、JSON/CSV 导入导出、登录鉴权、运行配置、F5 条件/滞回/依据、家具改名换房与性能实测。
 
 ## 分支模型
 
@@ -71,6 +71,16 @@
 
 平面图编辑：点击“画房间”进入画墙模式，单击落点、双击或点击首点闭合，支持撤销一步与 Esc 取消；落点与家具拖动自动吸附 10 cm 网格、墙端点与墙边，按住 Alt 临时关闭吸附；滚轮以指针为中心缩放 50%–200%。选中家具可绑定/解绑同房间设备，设备标记跟随家具中心；新增家具默认放在房间中心，拖动或旋转越界会回滚并提示。设备详情展示最近更新时间、状态时间线和离线重连入口，并提供故障注入（模拟超时/拒绝）；底栏事件与场景明细可追溯 requestId。
 
+搜索与筛选：左栏提供设备名称/ID 关键字与类别筛选，输入防抖 200 ms；命中设备在平面图上以虚线圈高亮、未命中淡化，搜索结果可直接点击进入控制。
+
+运行配置：顶栏“运行配置”可修改夏季/冬季目标温度、除湿阈值、过渡季目标、1℃ 滞回带宽与采样周期，保存后立即生效；支持新增自定义场景（设备 + 能力 + 值），修改写入审计日志。场景触发支持在场、时段、季节与环境阈值条件，不满足时返回 `skipped` 与原因，不计入失败。
+
+场景可解释性：场景响应返回 `decision`（季节、室内外温度、湿度、目标温度、依据），执行明细顶部展示“当前…→目标…，因为…”；空调设备面板展示最近一次温控决策。
+
+登录与鉴权：默认开启单用户口令登录，成功后签发 8 小时 HMAC 令牌；写接口统一要求 Bearer 令牌，WebSocket 通过 `?token=` 校验，读接口开放。口令与密钥只从环境变量读取，配置见 `.env.example`。
+
+导入导出：“空间管理 → 导入导出”支持 JSON 全量快照与固定表头 CSV；导入先全量校验（行号 + 字段），失败不修改数据库，成功后单事务写入并刷新平面图。
+
 第三方许可：3D 视图使用 [three.js](https://threejs.org/)（MIT License）。
 
 ## 关键接口（契约冻结后以 `shared/contracts/` 为准）
@@ -78,9 +88,11 @@
 - `DeviceDriver.describe()` / `execute(cmd, timeout=1.0)` / `on_state(handler)`
 - `ControlService.send(cmd)` / `dispatch(plans, scene_id=None, on_progress=None)` / `reconnect(device_id)`
 - `InventoryService`：房间、设备、家具类型与家具实例的校验与增删改
-- `ISceneStrategy.evaluate(ctx) -> list[DeviceCommand]`
-- `ClimatePolicy.target_temp(season, indoor, outdoor, humidity) -> TempDecision`
-- `Repository.get_device / list_devices / save_state / state_logs / env_history / transaction`
+- `ISceneStrategy.evaluate(ctx) -> list[DeviceCommand]` / `check_conditions(condition, ctx)`
+- `ClimatePolicy.target_temp(season, indoor, outdoor, humidity, config) -> TempDecision`
+- `ClimateLoop.tick(season=None) -> list[ClimateDecision]`
+- `Repository.get_device / list_devices / save_state / state_logs / env_history / export_snapshot / import_snapshot / transaction`
+- `transfer.import_payload / export_csv / parse_csv`、`auth.create_token / verify_token`
 
 ## 文档索引
 
@@ -96,29 +108,50 @@
 
 ## 启动方式
 
+推荐一键启动（自动检查环境、安装依赖、构建前端、启动后端）：
+
+```powershell
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1
+```
+
 ```bash
-# 1) 后端（首次先安装依赖）
-cd server
-pip install -r requirements.txt
+# Linux / macOS / Git Bash
+bash scripts/start.sh
+```
+
+首次运行若未配置口令，脚本会生成随机口令并保存到 `.local/admin_password.txt`，页面登录使用该口令。也可复制 `.env.example` 为 `.env` 自定义 `SMART_HOME_PASSWORD` / `SMART_HOME_PASSWORD_HASH`、`SMART_HOME_SECRET`、`SMART_HOME_AUTH` 与 `SMART_HOME_CORS`。
+
+手动排障：
+
+```bash
+cd server && pip install -r requirements.txt
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-
-# 2) 前端（开发模式，另开终端）
-cd web
-npm install
-npm run dev            # http://localhost:5173
-
-# 或构建后由后端直接托管
-npm run build          # 生成 web/dist，随后访问 http://127.0.0.1:8000
+# 另开终端（开发模式）
+cd web && npm install && npm run dev    # http://localhost:5173
 ```
 
-## 测试
+## 测试与性能
 
 ```bash
 cd server
-python -m pytest -q    # 42 个用例：策略、控制、REST、资产 CRUD、幂等、几何约束、历史与离线恢复
+python -m pytest -q    # 55 个用例：策略、控制、鉴权、配置、导入导出、REST、资产 CRUD、幂等、几何约束、历史与离线恢复
 ```
 
-最近一次结果：`42 passed`（基础 24 + Gate 1 回归 18，约 3.0 s）。回家场景 23 条命令全部成功，总耗时约 715 ms，单条平均 30.4 ms。
+最近一次结果：`55 passed`（Gate 1/2 累计回归，约 5.6 s）。回家场景 23 条命令全部成功，单条平均约 30 ms。
+
+压测数据：`python scripts/perf_seed.py` 生成 100 台设备、50 件家具的独立数据库 `.local/perf.db`。浏览器 `?perf=1` 显示实时 FPS、首屏与 DCL；实测 100 设备/50 家具下拖拽 FPS 约 200、首屏约 84–92 ms，960×632 视口无水平溢出（窄于 1366×768 验收尺寸）。
+
+## 导入导出格式
+
+JSON 全量快照：`GET /api/export` 返回 `{version, rooms, furnitureTypes, devices, furniture}`；`POST /api/import` 接收同结构，按 ID upsert，校验失败返回 400，`detail.details` 含 `row/field/message`。
+
+CSV 固定表头：
+
+- 家具：`id,roomId,typeId,name,x,y,rotation,deviceId`
+- 设备：`id,roomId,name,type,driver`
+
+接口：`GET /api/export/furniture.csv`、`GET /api/export/devices.csv`、`POST /api/import/csv`（`{kind, content}`）。CSV 导入设备时保留已有状态，新设备按类型初始化。
 
 ## Issue 与 PR 协作流程
 

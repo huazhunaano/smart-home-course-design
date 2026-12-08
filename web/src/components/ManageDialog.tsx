@@ -14,7 +14,7 @@ type Props = {
   notify: (text: string, bad?: boolean) => void;
 };
 
-type Tab = "rooms" | "devices" | "types";
+type Tab = "rooms" | "devices" | "types" | "data";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
@@ -34,6 +34,7 @@ export function ManageDialog(props: Props) {
   const [typeName, setTypeName] = useState("");
   const [typeW, setTypeW] = useState(120);
   const [typeH, setTypeH] = useState(60);
+  const [csvKind, setCsvKind] = useState<"furniture" | "devices">("furniture");
 
   const roomMap = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
   const typeMap = useMemo(() => new Map(deviceTypes.map((t) => [t.type, t])), [deviceTypes]);
@@ -163,6 +164,52 @@ export function ManageDialog(props: Props) {
     run(() => api.deleteFurnitureType(item.id), `已删除类型「${item.name}」`);
   };
 
+  const describeError = (e: any) => {
+    const details = Array.isArray(e?.details) ? e.details.slice(0, 3) : [];
+    const suffix = details.length
+      ? `；${details.map((d: any) => `第 ${d.row} 行 ${d.field}: ${d.message}`).join("；")}`
+      : "";
+    return `${String(e?.message || e)}${suffix}`;
+  };
+
+  const downloadJson = async () => {
+    try {
+      const snapshot = await api.exportSnapshot();
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "smarthome-export.json";
+      link.click();
+      URL.revokeObjectURL(url);
+      notify("已导出 JSON 快照");
+    } catch (e: any) {
+      notify(describeError(e), true);
+    }
+  };
+
+  const importJson = async (file: File) => {
+    try {
+      const data = JSON.parse(await file.text());
+      if (!window.confirm("导入会按 ID 覆盖现有房间、设备、家具与类型，是否继续？")) return;
+      const counts = await api.importSnapshot(data);
+      await onChanged();
+      notify(`导入完成：房间 ${counts.rooms ?? 0}、设备 ${counts.devices ?? 0}、家具 ${counts.furniture ?? 0}`);
+    } catch (e: any) {
+      notify(describeError(e), true);
+    }
+  };
+
+  const importCsv = async (file: File) => {
+    try {
+      const counts = await api.importCsv(csvKind, await file.text());
+      await onChanged();
+      notify(`CSV 导入完成：${csvKind === "furniture" ? "家具" : "设备"} ${counts[csvKind] ?? 0} 条`);
+    } catch (e: any) {
+      notify(describeError(e), true);
+    }
+  };
+
   const shownDevices = filterRoom === "all" ? devices : devices.filter((d) => d.roomId === filterRoom);
 
   return (
@@ -185,6 +232,9 @@ export function ManageDialog(props: Props) {
           </button>
           <button className={tab === "types" ? "active" : ""} onClick={() => setTab("types")}>
             家具类型
+          </button>
+          <button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>
+            导入导出
           </button>
         </nav>
 
@@ -279,6 +329,42 @@ export function ManageDialog(props: Props) {
                     <button className="btn small danger" disabled={busy} onClick={() => removeDevice(device)}>删除</button>
                   </div>
                 ))}
+              </div>
+            </>
+          )}
+
+          {tab === "data" && (
+            <>
+              <h3 className="settings-title">JSON 全量快照</h3>
+              <p className="hint">包含房间、墙体、家具类型、设备、家具与设备状态；导入按 ID 覆盖，校验失败不会修改数据库。</p>
+              <div className="furniture-actions">
+                <button className="btn" onClick={downloadJson}>导出 JSON</button>
+                <label className="btn file-btn">
+                  导入 JSON
+                  <input type="file" accept=".json,application/json"
+                    onChange={(e) => e.target.files?.[0] && importJson(e.target.files[0])} />
+                </label>
+              </div>
+
+              <h3 className="settings-title">CSV 表格</h3>
+              <p className="hint">固定表头；家具为 id,roomId,typeId,name,x,y,rotation,deviceId，设备为 id,roomId,name,type,driver。</p>
+              <div className="furniture-actions">
+                <a className="btn" href="/api/export/furniture.csv" download>导出家具 CSV</a>
+                <a className="btn" href="/api/export/devices.csv" download>导出设备 CSV</a>
+              </div>
+              <div className="manage-form">
+                <label>
+                  导入类型
+                  <select value={csvKind} onChange={(e) => setCsvKind(e.target.value as "furniture" | "devices")}>
+                    <option value="furniture">家具</option>
+                    <option value="devices">设备</option>
+                  </select>
+                </label>
+                <label className="btn file-btn">
+                  选择 CSV 导入
+                  <input type="file" accept=".csv,text/csv"
+                    onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} />
+                </label>
               </div>
             </>
           )}

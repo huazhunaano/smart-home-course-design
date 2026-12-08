@@ -1,28 +1,27 @@
 # -*- coding: utf-8 -*-
-from app.strategy import ClimatePolicy
+from app.climate import decide
 
 
-def test_season():
-    p = ClimatePolicy()
-    assert p.season_of(7) == "summer"
-    assert p.season_of(1) == "winter"
-    assert p.season_of(4) == "mild"
+def test_hysteresis_band_holds():
+    state = {"power": True, "mode": "cool", "targetTemp": 26}
+    assert decide(25.5, 26, 1.0, state).action == "hold"
+    assert decide(26.5, 26, 1.0, state).action == "hold"
+    assert decide(26.0, 26, 1.0, state).commands == []
 
 
-def test_summer_target():
-    p = ClimatePolicy()
-    assert p.target_temp("summer", 30, 33, 55).target == 26
-    assert p.target_temp("summer", 28, 28, 55).target == 27
-    d = p.target_temp("summer", 28, 33, 75)
-    assert d.target == 25 and "除湿" in d.reason
+def test_out_of_band_starts_cooling_or_heating():
+    off = {"power": False, "mode": "cool", "targetTemp": 28}
+    cool = decide(30.0, 26, 1.0, off)
+    assert cool.action == "cool"
+    assert ("power", True) in cool.commands and ("targetTemp", 26) in cool.commands
+
+    heat = decide(22.0, 26, 1.0, off)
+    assert heat.action == "heat"
+    assert ("mode", "heat") in heat.commands
 
 
-def test_winter_target():
-    p = ClimatePolicy()
-    assert p.target_temp("winter", 15, 3, 40).target == 20
-    assert p.target_temp("winter", 18, 8, 40).target == 21
-
-
-def test_hysteresis():
-    d = ClimatePolicy().target_temp("mild", 24, 20, 50)
-    assert d.hysteresis == 1.0 and d.reason
+def test_already_satisfied_state_does_not_repeat_commands():
+    state = {"power": True, "mode": "cool", "targetTemp": 26}
+    result = decide(29.0, 26, 1.0, state)
+    assert result.action == "hold" and result.commands == []
+    assert "无需重复下发" in result.reason

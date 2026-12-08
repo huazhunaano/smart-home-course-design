@@ -17,6 +17,8 @@ type Props = {
   onMoveFurniture: (id: string, x: number, y: number) => void;
   onCreateRoom: (name: string, polygon: number[][]) => Promise<boolean>;
   onEnter3D: () => void;
+  matchedIds?: Set<string> | null;
+  searching?: boolean;
 };
 
 type Pt = [number, number];
@@ -111,7 +113,8 @@ function snapFurniture(x: number, y: number, w: number, h: number,
 }
 
 export function FloorPlan(props: Props) {
-  const { rooms, furniture, types, devices, selectedRoom, selectedDevice, selectedFurniture } = props;
+  const { rooms, furniture, types, devices, selectedRoom, selectedDevice, selectedFurniture,
+    matchedIds, searching } = props;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const finishing = useRef(false);
@@ -443,9 +446,11 @@ export function FloorPlan(props: Props) {
             const offline = d.state?.online === false;
             const active = d.id === selectedDevice;
             const showLabel = active || hover === d.id || offline;
+            const hit = !searching || !!matchedIds?.has(d.id);
             return (
               <g
                 key={d.id}
+                opacity={hit ? 1 : 0.28}
                 pointerEvents={drawing ? "none" : "auto"}
                 onClick={(e) => {
                   if (drawing) return;
@@ -456,6 +461,10 @@ export function FloorPlan(props: Props) {
                 onMouseLeave={() => setHover(null)}
                 style={{ cursor: drawing ? "crosshair" : "pointer" }}
               >
+                {searching && hit && (
+                  <circle cx={x} cy={y} r={26} fill="none" stroke="#111"
+                    strokeWidth="2" strokeDasharray="4 3" />
+                )}
                 <circle
                   cx={x}
                   cy={y}
