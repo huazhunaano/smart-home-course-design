@@ -1,9 +1,12 @@
 import type {
+  AppConfig,
+  ClimateDecision,
   Device,
   DeviceType,
   EnvSample,
   Furniture,
   FurnitureType,
+  ImportCounts,
   Result,
   Room,
   Scene,
@@ -11,17 +14,24 @@ import type {
   StateLog,
   Wall,
 } from "./types";
+import { getToken, setToken } from "./auth";
 
 const REQUEST_TIMEOUT = 8000;
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...((init?.headers as Record<string, string>) || {}),
+  };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
   let res: Response;
   try {
     res = await fetch(path, {
-      headers: { "Content-Type": "application/json" },
       ...init,
+      headers,
       signal: controller.signal,
     });
   } catch (e: any) {
@@ -37,9 +47,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       detail = null;
     }
+    if (res.status === 401) {
+      setToken(null);
+      window.dispatchEvent(new Event("auth:expired"));
+    }
     const msg =
       detail?.detail?.message || detail?.detail?.error || detail?.detail || `HTTP ${res.status}`;
-    throw new Error(String(msg));
+    const error = new Error(String(msg)) as Error & { details?: unknown };
+    error.details = detail?.detail?.details;
+    throw error;
   }
   return res.json() as Promise<T>;
 }
@@ -75,6 +91,33 @@ export const api = {
       `/api/scenes/${sceneId}/trigger${roomId ? `?room_id=${encodeURIComponent(roomId)}` : ""}`,
       { method: "POST" }
     ),
+
+  authStatus: () => req<{ required: boolean; configured: boolean }>("/api/auth/status"),
+  login: (password: string) =>
+    req<{ required: boolean; token: string | null; expiresAt: number | null }>(
+      "/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
+
+  config: () => req<{ config: AppConfig }>("/api/config"),
+  updateConfig: (patch: Partial<AppConfig>) =>
+    req<{ changed: string[]; config: AppConfig }>("/api/config", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  configAudit: (limit = 10) => req<any[]>(`/api/config/audit?limit=${limit}`),
+  climateDecisions: (deviceId: string, limit = 10) =>
+    req<ClimateDecision[]>(`/api/climate/decisions?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`),
+
+  exportSnapshot: () => req<any>("/api/export"),
+  importSnapshot: (data: unknown) =>
+    req<ImportCounts & { ok: boolean }>("/api/import", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  importCsv: (kind: string, content: string) =>
+    req<ImportCounts & { ok: boolean }>("/api/import/csv", {
+      method: "POST",
+      body: JSON.stringify({ kind, content }),
+    }),
 
   addRoom: (body: { name: string; polygon: number[][]; walls?: Wall[] }) =>
     req<Room>("/api/rooms", { method: "POST", body: JSON.stringify(body) }),

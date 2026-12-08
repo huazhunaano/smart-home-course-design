@@ -1,18 +1,25 @@
 import { useEffect, useRef, useState } from "react";
+import { getToken } from "./auth";
 
-export function useRealtime(onMessage: (msg: any) => void): boolean {
+export function useRealtime(onMessage: (msg: any) => void, enabled = true): boolean {
   const [online, setOnline] = useState(false);
   const handler = useRef(onMessage);
   handler.current = onMessage;
 
   useEffect(() => {
+    if (!enabled) {
+      setOnline(false);
+      return;
+    }
     let ws: WebSocket | null = null;
     let stopped = false;
     let timer: number | undefined;
 
     const connect = () => {
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      ws = new WebSocket(`${proto}://${location.host}/ws/state`);
+      const token = getToken();
+      const query = token ? `?token=${encodeURIComponent(token)}` : "";
+      ws = new WebSocket(`${proto}://${location.host}/ws/state${query}`);
       ws.onopen = () => setOnline(true);
       ws.onclose = () => {
         setOnline(false);
@@ -33,7 +40,7 @@ export function useRealtime(onMessage: (msg: any) => void): boolean {
       window.clearTimeout(timer);
       ws?.close();
     };
-  }, []);
+  }, [enabled]);
 
   return online;
 }

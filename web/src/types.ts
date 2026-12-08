@@ -69,11 +69,66 @@ export type Result = {
   updatedAt?: string;
 };
 
+export type SceneSkip = {
+  deviceId: string;
+  capability: string;
+  reason: string;
+};
+
+export type SceneDecision = {
+  allowed: boolean;
+  reason: string;
+  condition: Record<string, any>;
+  season: string;
+  indoor: number;
+  outdoor: number;
+  outdoorEstimated: boolean;
+  humidity: number;
+  presence: string;
+  targetTemp: number | null;
+  hysteresis: number | null;
+};
+
 export type SceneRun = {
   sceneId: string;
   total: number;
+  planned?: number;
   failed: number;
   results: Result[];
+  skipped?: SceneSkip[];
+  decision?: SceneDecision;
+  context?: {
+    roomId: string | null;
+    indoor: number;
+    outdoor: number;
+    outdoorEstimated: boolean;
+    season: string;
+  };
+};
+
+export type AppConfig = {
+  climate: Record<string, number>;
+  sceneConditions: Record<string, any>;
+  customScenes: Record<string, any>;
+  logs: Record<string, number>;
+};
+
+export type ClimateDecision = {
+  id: number;
+  ts: string;
+  deviceId: string;
+  roomId: string;
+  currentTemp: number;
+  targetTemp: number;
+  action: string;
+  reason: string;
+};
+
+export type ImportCounts = {
+  rooms?: number;
+  furnitureTypes?: number;
+  devices?: number;
+  furniture?: number;
 };
 
 export type EventItem = { id: number; text: string; time: string; bad?: boolean };

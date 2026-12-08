@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Device, DeviceState, Furniture, StateLog } from "../types";
+import type { ClimateDecision, Device, DeviceState, Furniture, Room, StateLog } from "../types";
 import { DeviceIcon } from "./icons";
 
 type Props = {
   device: Device | null;
   roomDevices: Device[];
   roomFurniture: Furniture[];
+  rooms: Room[];
   furniture: Furniture | null;
   onSelect: (id: string) => void;
   onCommand: (deviceId: string, capability: string, value: unknown, requestId?: string) => Promise<void>;
@@ -14,6 +15,7 @@ type Props = {
   onReconnect?: (deviceId: string) => void;
   canRetry?: boolean;
   onBindFurniture?: (id: string, deviceId: string | null) => void;
+  onUpdateFurniture: (id: string, patch: { name: string; roomId: string }) => void;
   onRotateFurniture: (id: string) => void;
   onDeleteFurniture: (id: string) => void;
   pending: boolean;
@@ -105,6 +107,9 @@ export function DevicePanel(props: Props) {
   const { device, roomDevices, roomFurniture, furniture, onSelect, onCommand, pending, error } = props;
   const [draft, setDraft] = useState<Record<string, number>>({});
   const [logs, setLogs] = useState<StateLog[]>([]);
+  const [fName, setFName] = useState("");
+  const [fRoom, setFRoom] = useState("");
+  const [decision, setDecision] = useState<ClimateDecision | null>(null);
 
   useEffect(() => {
     setDraft({});
@@ -116,6 +121,24 @@ export function DevicePanel(props: Props) {
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, [device?.id, device?.version]);
+
+  useEffect(() => {
+    if (device?.type !== "ac") {
+      setDecision(null);
+      return;
+    }
+    let cancelled = false;
+    api.climateDecisions(device.id, 1)
+      .then((rows) => { if (!cancelled) setDecision(rows[0] ?? null); })
+      .catch(() => { if (!cancelled) setDecision(null); });
+    return () => { cancelled = true; };
+  }, [device?.id, device?.version]);
+
+  useEffect(() => {
+    if (!furniture) return;
+    setFName(furniture.name);
+    setFRoom(furniture.roomId);
+  }, [furniture?.id, furniture?.name, furniture?.roomId]);
 
   if (furniture) {
     const boundElsewhere = new Set(
@@ -131,6 +154,26 @@ export function DevicePanel(props: Props) {
           <span className="tag">家具</span>
         </div>
         <p className="meta">位置 {Math.round(furniture.x)}, {Math.round(furniture.y)} · 旋转 {furniture.rotation}°</p>
+        <div className="control">
+          <label>家具名称</label>
+          <input value={fName} onChange={(e) => setFName(e.target.value)}
+            placeholder="家具名称" maxLength={40} />
+        </div>
+        <div className="control">
+          <label>所属房间</label>
+          <select value={fRoom} onChange={(e) => setFRoom(e.target.value)}>
+            {props.rooms.map((room) => (
+              <option key={room.id} value={room.id}>{room.name}</option>
+            ))}
+          </select>
+        </div>
+        <div className="furniture-actions">
+          <button className="btn" disabled={pending || !fName.trim()
+            || (fName.trim() === furniture.name && fRoom === furniture.roomId)}
+            onClick={() => props.onUpdateFurniture(furniture.id, { name: fName.trim(), roomId: fRoom })}>
+            保存名称与房间
+          </button>
+        </div>
         <div className="control">
           <label>绑定设备</label>
           <select
@@ -216,6 +259,13 @@ export function DevicePanel(props: Props) {
         </div>
       </div>
       <p className="hero-state">{summary(device)}</p>
+      {device.type === "ac" && decision && (
+        <div className="climate-reason">
+          <b>最近一次温控决策</b>
+          <span>{decision.reason}</span>
+          <em>{decision.currentTemp.toFixed(1)}℃ → 目标 {decision.targetTemp}℃ · {decision.action}</em>
+        </div>
+      )}
       {offline && (
         <div className="offline-banner">
           <b>设备离线</b>

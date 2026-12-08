@@ -15,6 +15,7 @@ htmlcov/
 # 密钥与本地配置
 .env
 .env.*
+!.env.example
 secrets/
 *.pem
 *.key

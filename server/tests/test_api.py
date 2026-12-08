@@ -290,6 +290,153 @@ def test_scene_trigger_room_context(client):
     assert missing.json()["detail"]["error"] == "ROOM_NOT_FOUND"
 
 
+def test_config_update_changes_target_without_restart(client):
+    cfg = client.get("/api/config").json()["config"]
+    assert cfg["climate"]["summerEcoTarget"] == 27
+    client.post("/api/env", json={"roomId": "R2", "temperature": 28, "humidity": 60})
+
+    changed = client.put("/api/config", json={"climate": {"summerEcoTarget": 26}})
+    assert changed.status_code == 200 and "climate" in changed.json()["changed"]
+    run = client.post("/api/scenes/home/trigger",
+                      params={"season": "summer", "presence": "nobody"}).json()
+    assert run["decision"]["targetTemp"] == 26
+    assert run["decision"]["reason"]
+
+    audit = client.get("/api/config/audit").json()
+    assert any(item["key"] == "climate" for item in audit)
+    client.put("/api/config", json={"climate": {"summerEcoTarget": 27}})
+
+
+def test_custom_scene_added_and_triggered(client):
+    body = {"customScenes": {"study_off": {
+        "name": "书房关灯",
+        "actions": [{"deviceId": "light.entry", "capability": "power", "value": False}],
+        "conditions": {"presence": "any"},
+    }}}
+    assert client.put("/api/config", json=body).status_code == 200
+    scenes = client.get("/api/scenes").json()
+    assert any(s["id"] == "study_off" and s.get("custom") for s in scenes)
+
+    run = client.post("/api/scenes/study_off/trigger", params={"season": "mild"}).json()
+    assert run["total"] == 1 and run["failed"] == 0
+    assert run["decision"]["reason"]
+
+
+def test_scene_condition_skips_away_when_someone_home(client):
+    blocked = client.post("/api/scenes/away/trigger",
+                          params={"presence": "anyone", "season": "summer"}).json()
+    assert blocked["decision"]["allowed"] is False
+    assert blocked["total"] == 0 and blocked["skipped"]
+    assert "有人" in blocked["decision"]["reason"]
+
+    allowed = client.post("/api/scenes/away/trigger",
+                          params={"presence": "nobody", "season": "summer"}).json()
+    assert allowed["decision"]["allowed"] is True
+    assert allowed["total"] > 0 and allowed["skipped"] == []
+
+
+def test_scene_time_gate_for_sleep(client):
+    blocked = client.post("/api/scenes/sleep/trigger", params={
+        "presence": "nobody", "season": "summer", "at": "2026-12-08T12:00:00",
+    }).json()
+    assert blocked["decision"]["allowed"] is False
+    assert "时间" in blocked["decision"]["reason"]
+
+    allowed = client.post("/api/scenes/sleep/trigger", params={
+        "presence": "nobody", "season": "summer", "at": "2026-12-08T23:00:00",
+    }).json()
+    assert allowed["decision"]["allowed"] is True
+
+
+def test_climate_tick_and_hysteresis(client):
+    client.post("/api/env", json={"roomId": "R2", "temperature": 30, "humidity": 60})
+    first = client.post("/api/climate/tick", params={"season": "winter"}).json()
+    living = next(d for d in first["decisions"] if d["deviceId"] == "ac.living")
+    assert living["action"] == "cool" and living["targetTemp"] == 21
+    device = client.get("/api/devices/ac.living").json()
+    assert device["state"]["power"] is True and device["state"]["mode"] == "cool"
+
+    second = client.post("/api/climate/tick", params={"season": "winter"}).json()
+    again = next(d for d in second["decisions"] if d["deviceId"] == "ac.living")
+    assert again["action"] == "hold"
+
+    logs = client.get("/api/climate/decisions", params={"device_id": "ac.living"}).json()
+    assert logs and logs[0]["reason"]
+
+
+def test_device_and_furniture_search(client):
+    lights = client.get("/api/devices", params={"type": "light"}).json()
+    assert lights and all(d["type"] == "light" for d in lights)
+
+    living = client.get("/api/devices", params={"q": "客厅"}).json()
+    assert any("客厅" in d["name"] for d in living)
+    assert client.get("/api/devices", params={"q": "不存在的设备"}).json() == []
+
+    sofas = client.get("/api/furniture", params={"q": "沙发"}).json()
+    assert sofas and all("沙发" in f["name"] for f in sofas)
+
+
+def test_export_import_roundtrip(client):
+    snapshot = client.get("/api/export").json()
+    assert snapshot["version"] == 2
+    assert len(snapshot["rooms"]) == 9 and len(snapshot["furniture"]) == 10
+
+    changed = client.patch("/api/furniture/f1", json={"name": "临时改名"})
+    assert changed.status_code == 200
+    imported = client.post("/api/import", json=snapshot)
+    assert imported.status_code == 200
+    assert imported.json()["furniture"] == 10
+    restored = next(f for f in client.get("/api/furniture").json() if f["id"] == "f1")
+    assert restored["name"] == "客厅沙发"
+
+    invalid = {"rooms": [{"id": "RX", "name": "坏房间",
+                          "polygon": [[0, 0], [100, 0], [100, 100], [0, 100]]}]}
+    bad = client.post("/api/import", json=invalid)
+    assert bad.status_code == 400
+    assert bad.json()["detail"]["error"] == "IMPORT_INVALID"
+    assert bad.json()["detail"]["details"][0]["row"] == 1
+    assert len(client.get("/api/rooms").json()) == 9
+
+
+def test_csv_export_import(client):
+    text = client.get("/api/export/furniture.csv").text
+    assert text.lstrip("\ufeff").startswith("id,roomId,typeId,name,x,y,rotation,deviceId")
+    imported = client.post("/api/import/csv", json={"kind": "furniture", "content": text})
+    assert imported.status_code == 200 and imported.json()["furniture"] == 10
+
+    devices = client.get("/api/export/devices.csv").text
+    imported_devices = client.post("/api/import/csv", json={"kind": "devices", "content": devices})
+    assert imported_devices.status_code == 200 and imported_devices.json()["devices"] == 40
+
+    broken = client.post("/api/import/csv",
+                         json={"kind": "furniture", "content": "id,roomId\nf1,R2\n"})
+    assert broken.status_code == 400
+
+
+def test_furniture_rename_and_move_room(client):
+    created = client.post("/api/furniture", json={
+        "roomId": "R2", "typeId": "desk", "name": "待改家具",
+    }).json()
+    moved = client.patch(f"/api/furniture/{created['id']}", json={
+        "name": "已改名家具", "roomId": "R3", "x": 800, "y": 60,
+    })
+    assert moved.status_code == 200
+    item = moved.json()
+    assert item["name"] == "已改名家具" and item["roomId"] == "R3"
+    assert any(f["id"] == item["id"] for f in
+               client.get("/api/furniture", params={"room_id": "R3"}).json())
+    assert client.delete(f"/api/furniture/{item['id']}").status_code == 200
+
+
+def test_prune_logs_keeps_limit(client):
+    from app.main import repo
+    detail = repo.prune_logs(7, 5)
+    count = repo._conn.execute("SELECT COUNT(*) AS n FROM state_logs").fetchone()["n"]
+    assert count <= 5
+    assert "expired" in detail and "excess" in detail
+    assert repo.maintenance_logs(1)
+
+
 def test_cors_allows_vite_alt_port(client):
     r = client.options("/api/rooms", headers={
         "Origin": "http://localhost:5174",

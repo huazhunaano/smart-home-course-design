@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import catalog
+from .config import DEFAULT_CONFIG, load_config
 
 
 class VersionConflict(Exception):
@@ -54,6 +55,23 @@ CREATE TABLE IF NOT EXISTS furniture (
   id TEXT PRIMARY KEY, room_id TEXT NOT NULL, type_id TEXT NOT NULL, name TEXT NOT NULL,
   x REAL NOT NULL, y REAL NOT NULL, rotation INTEGER NOT NULL DEFAULT 0, device_id TEXT
 );
+CREATE TABLE IF NOT EXISTS app_config (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS config_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+  key TEXT NOT NULL, old_value TEXT, new_value TEXT
+);
+CREATE TABLE IF NOT EXISTS climate_decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, device_id TEXT NOT NULL,
+  room_id TEXT NOT NULL, current_temp REAL NOT NULL, target_temp REAL NOT NULL,
+  action TEXT NOT NULL, reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_climate_device_ts ON climate_decisions(device_id, ts);
+CREATE TABLE IF NOT EXISTS maintenance_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+  action TEXT NOT NULL, detail TEXT NOT NULL
+);
 """
 
 FURNITURE_SEED = [
@@ -83,6 +101,7 @@ class Repository:
             self._migrate()
             self._seed()
             self._backfill_env()
+            self._maintain_logs()
 
     def _backfill_env(self) -> None:
         """演示数据补齐：每个房间至少 8 条环境采样，便于展示历史曲线。"""
@@ -245,13 +264,24 @@ class Repository:
         return cur.rowcount > 0
 
     # ---------- 设备 ----------
-    def list_devices(self, room_id: str | None = None) -> list[dict]:
+    def list_devices(self, room_id: str | None = None, device_type: str | None = None,
+                     q: str | None = None) -> list[dict]:
         sql = ("SELECT d.*, s.state, s.version, s.updated_at FROM devices d "
                "JOIN device_states s ON s.device_id = d.id")
-        args: tuple = ()
+        where: list[str] = []
+        args: list = []
         if room_id:
-            sql += " WHERE d.room_id = ?"
-            args = (room_id,)
+            where.append("d.room_id = ?")
+            args.append(room_id)
+        if device_type:
+            where.append("d.type = ?")
+            args.append(device_type)
+        if q:
+            where.append("(d.name LIKE ? OR d.id LIKE ?)")
+            like = f"%{q}%"
+            args.extend([like, like])
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY d.id"
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
@@ -422,12 +452,23 @@ class Repository:
         return cur.rowcount > 0
 
     # ---------- 家具实例 ----------
-    def list_furniture(self, room_id: str | None = None) -> list[dict]:
+    def list_furniture(self, room_id: str | None = None, type_id: str | None = None,
+                       q: str | None = None) -> list[dict]:
         sql = "SELECT * FROM furniture"
-        args: tuple = ()
+        where: list[str] = []
+        args: list = []
         if room_id:
-            sql += " WHERE room_id = ?"
-            args = (room_id,)
+            where.append("room_id = ?")
+            args.append(room_id)
+        if type_id:
+            where.append("type_id = ?")
+            args.append(type_id)
+        if q:
+            where.append("(name LIKE ? OR id LIKE ?)")
+            like = f"%{q}%"
+            args.extend([like, like])
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [{"id": r["id"], "roomId": r["room_id"], "typeId": r["type_id"],
@@ -487,3 +528,177 @@ class Repository:
         with self.transaction() as c:
             cur = c.execute("DELETE FROM furniture WHERE id=?", (fid,))
         return cur.rowcount > 0
+
+    # ---------- 导入导出 ----------
+    def export_snapshot(self) -> dict:
+        return {
+            "version": 2,
+            "rooms": self.list_rooms(),
+            "furnitureTypes": self.furniture_types(),
+            "devices": self.list_devices(),
+            "furniture": self.list_furniture(),
+        }
+
+    def import_snapshot(self, data: dict, include_state: bool = True) -> dict:
+        """整批 upsert；调用方必须先完成全部校验，本方法在单事务内写入。"""
+        counts = {"rooms": 0, "furnitureTypes": 0, "devices": 0, "furniture": 0}
+        ts = now_iso()
+        with self.transaction() as c:
+            for item in data.get("furnitureTypes") or []:
+                c.execute(
+                    "INSERT INTO furniture_types(id,name,w,h) VALUES (?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, w=excluded.w, h=excluded.h",
+                    (item["id"], item["name"], item["w"], item["h"]))
+                counts["furnitureTypes"] += 1
+            for item in data.get("rooms") or []:
+                c.execute(
+                    "INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, polygon=excluded.polygon, "
+                    "walls=excluded.walls, sort=excluded.sort",
+                    (item["id"], item["name"], json.dumps(item["polygon"]),
+                     json.dumps(item.get("walls") or catalog.walls_from_polygon(item["polygon"])),
+                     item.get("sort", 0)))
+                counts["rooms"] += 1
+            for item in data.get("devices") or []:
+                caps = catalog.TYPE_CAPS.get(item["type"], item.get("capabilities") or [])
+                c.execute(
+                    "INSERT INTO devices(id,room_id,name,type,capabilities,driver) "
+                    "VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "room_id=excluded.room_id, name=excluded.name, type=excluded.type, "
+                    "capabilities=excluded.capabilities, driver=excluded.driver",
+                    (item["id"], item["roomId"], item["name"], item["type"],
+                     json.dumps(caps, ensure_ascii=False), item.get("driver") or "sim"))
+                if include_state and item.get("state") is not None:
+                    c.execute(
+                        "INSERT INTO device_states(device_id,state,version,updated_at) "
+                        "VALUES (?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET "
+                        "state=excluded.state, version=excluded.version, "
+                        "updated_at=excluded.updated_at",
+                        (item["id"], json.dumps(item["state"], ensure_ascii=False),
+                         int(item.get("version", 1)), item.get("updatedAt") or ts))
+                else:
+                    initial = catalog.INITIAL_STATE.get(item["type"], {})
+                    c.execute(
+                        "INSERT OR IGNORE INTO device_states(device_id,state,version,updated_at) "
+                        "VALUES (?,?,?,?)",
+                        (item["id"], json.dumps(initial, ensure_ascii=False), 1, ts))
+                counts["devices"] += 1
+            for item in data.get("furniture") or []:
+                c.execute(
+                    "INSERT INTO furniture(id,room_id,type_id,name,x,y,rotation,device_id) "
+                    "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "room_id=excluded.room_id, type_id=excluded.type_id, name=excluded.name, "
+                    "x=excluded.x, y=excluded.y, rotation=excluded.rotation, "
+                    "device_id=excluded.device_id",
+                    (item["id"], item["roomId"], item["typeId"], item["name"],
+                     item["x"], item["y"], item["rotation"], item.get("deviceId")))
+                counts["furniture"] += 1
+        return counts
+
+    # ---------- 运行配置与维护 ----------
+    def list_config(self) -> dict:
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value FROM app_config").fetchall()
+        out: dict = {}
+        for r in rows:
+            try:
+                out[r["key"]] = json.loads(r["value"])
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def get_config(self, key: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT value FROM app_config WHERE key = ?", (key,)).fetchone()
+        if not r:
+            return None
+        try:
+            return json.loads(r["value"])
+        except (TypeError, ValueError):
+            return None
+
+    def set_config(self, key: str, value: dict, actor: str = "owner") -> None:
+        ts = now_iso()
+        payload = json.dumps(value, ensure_ascii=False)
+        with self.transaction() as c:
+            row = c.execute("SELECT value FROM app_config WHERE key = ?", (key,)).fetchone()
+            old = row["value"] if row else None
+            c.execute(
+                "INSERT INTO app_config(key,value,updated_at) VALUES (?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (key, payload, ts))
+            c.execute(
+                "INSERT INTO config_audit(ts,actor,key,old_value,new_value) VALUES (?,?,?,?,?)",
+                (ts, actor, key, old, payload))
+
+    def config_audit(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM config_audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [{"id": r["id"], "ts": r["ts"], "actor": r["actor"], "key": r["key"],
+                 "oldValue": json.loads(r["old_value"]) if r["old_value"] else None,
+                 "newValue": json.loads(r["new_value"]) if r["new_value"] else None}
+                for r in rows]
+
+    def add_climate_decision(self, item: dict) -> None:
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO climate_decisions(ts,device_id,room_id,current_temp,target_temp,"
+                "action,reason) VALUES (?,?,?,?,?,?,?)",
+                (item["ts"], item["deviceId"], item["roomId"], item["currentTemp"],
+                 item["targetTemp"], item["action"], item["reason"]))
+
+    def climate_decisions(self, device_id: str | None = None,
+                          limit: int = 50) -> list[dict]:
+        sql = "SELECT * FROM climate_decisions"
+        args: list = []
+        if device_id:
+            sql += " WHERE device_id = ?"
+            args.append(device_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [{"id": r["id"], "ts": r["ts"], "deviceId": r["device_id"],
+                 "roomId": r["room_id"], "currentTemp": r["current_temp"],
+                 "targetTemp": r["target_temp"], "action": r["action"],
+                 "reason": r["reason"]} for r in rows]
+
+    def add_maintenance_log(self, action: str, detail: dict) -> None:
+        with self.transaction() as c:
+            c.execute("INSERT INTO maintenance_logs(ts,action,detail) VALUES (?,?,?)",
+                      (now_iso(), action, json.dumps(detail, ensure_ascii=False)))
+
+    def maintenance_logs(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM maintenance_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [{"id": r["id"], "ts": r["ts"], "action": r["action"],
+                 "detail": json.loads(r["detail"])} for r in rows]
+
+    def prune_logs(self, retention_days: int, max_rows: int) -> dict:
+        """清理过期与超额状态日志；有删除时写一条维护日志。"""
+        cutoff = (datetime.now(timezone.utc).astimezone()
+                  - timedelta(days=max(0, retention_days))).isoformat(timespec="seconds")
+        with self.transaction() as c:
+            expired = c.execute("DELETE FROM state_logs WHERE ts < ?", (cutoff,)).rowcount
+            count = c.execute("SELECT COUNT(*) AS n FROM state_logs").fetchone()["n"]
+            excess = 0
+            if count > max_rows:
+                row = c.execute("SELECT id FROM state_logs ORDER BY id DESC LIMIT 1 OFFSET ?",
+                                (max_rows - 1,)).fetchone()
+                if row:
+                    excess = c.execute("DELETE FROM state_logs WHERE id < ?", (row["id"],)).rowcount
+        detail = {"expired": expired, "excess": excess,
+                  "retentionDays": retention_days, "maxRows": max_rows}
+        if expired or excess:
+            self.add_maintenance_log("state_logs.prune", detail)
+        return detail
+
+    def _maintain_logs(self) -> None:
+        try:
+            cfg = load_config(self)
+        except Exception:
+            cfg = DEFAULT_CONFIG
+        logs = cfg.get("logs") or DEFAULT_CONFIG["logs"]
+        self.prune_logs(int(logs.get("retentionDays", 7)), int(logs.get("maxRows", 100000)))
