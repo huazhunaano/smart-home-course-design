@@ -12,11 +12,24 @@ import type {
   Wall,
 } from "./types";
 
+const REQUEST_TIMEOUT = 8000;
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (e: any) {
+    if (e?.name === "AbortError") throw new Error("请求超时，请检查后端状态");
+    throw e;
+  } finally {
+    window.clearTimeout(timer);
+  }
   if (!res.ok) {
     let detail: any = null;
     try {
@@ -57,10 +70,11 @@ export const api = {
     req<Result>(`/api/devices/${deviceId}/reconnect`, { method: "POST" }),
   stateLogs: (deviceId: string, limit = 20) =>
     req<StateLog[]>(`/api/devices/${deviceId}/state-logs?limit=${limit}`),
-  trigger: (sceneId: string) =>
-    req<SceneRun>(`/api/scenes/${sceneId}/trigger`, {
-      method: "POST",
-    }),
+  trigger: (sceneId: string, roomId?: string) =>
+    req<SceneRun>(
+      `/api/scenes/${sceneId}/trigger${roomId ? `?room_id=${encodeURIComponent(roomId)}` : ""}`,
+      { method: "POST" }
+    ),
 
   addRoom: (body: { name: string; polygon: number[][]; walls?: Wall[] }) =>
     req<Room>("/api/rooms", { method: "POST", body: JSON.stringify(body) }),
@@ -71,7 +85,8 @@ export const api = {
   addDevice: (body: { roomId: string; type: string; name?: string }) =>
     req<Device>("/api/devices", { method: "POST", body: JSON.stringify(body) }),
   updateDevice: (id: string, body: Partial<{ name: string; roomId: string }>) =>
-    req<Device>(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+    req<Device & { unboundFurniture?: { id: string; name: string }[] }>(
+      `/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteDevice: (id: string) => req(`/api/devices/${id}`, { method: "DELETE" }),
 
   addFurnitureType: (body: { name: string; w: number; h: number }) =>

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import re
 import uuid
 
@@ -80,6 +81,87 @@ def _polygon(value) -> list[list[float]]:
     return points
 
 
+def _on_segment(px: float, py: float, a, b) -> bool:
+    cross = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+    if abs(cross) > 1e-6:
+        return False
+    return (min(a[0], b[0]) - 1e-6 <= px <= max(a[0], b[0]) + 1e-6
+            and min(a[1], b[1]) - 1e-6 <= py <= max(a[1], b[1]) + 1e-6)
+
+
+def _point_in_polygon(px: float, py: float, polygon: list[list[float]],
+                      allow_boundary: bool = True) -> bool:
+    """射线法判断点是否在多边形内；allow_boundary 控制边界点是否算作内部。"""
+    n = len(polygon)
+    for i in range(n):
+        a, b = polygon[i], polygon[(i + 1) % n]
+        if _on_segment(px, py, a, b):
+            return allow_boundary
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        if (yi > py) != (yj > py):
+            t = (py - yi) / (yj - yi)
+            if px < xi + t * (xj - xi):
+                inside = not inside
+        j = i
+    return inside
+
+
+def _proper_cross(a, b, c, d) -> bool:
+    """两条线段在内部严格相交（忽略共线与端点接触）。"""
+    d1 = _cross(c, d, a)
+    d2 = _cross(c, d, b)
+    d3 = _cross(a, b, c)
+    d4 = _cross(a, b, d)
+    if any(abs(v) < 1e-9 for v in (d1, d2, d3, d4)):
+        return False
+    return ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0))
+
+
+def _centroid(polygon: list[list[float]]) -> tuple[float, float]:
+    return (sum(p[0] for p in polygon) / len(polygon),
+            sum(p[1] for p in polygon) / len(polygon))
+
+
+def _polygons_overlap(a: list[list[float]], b: list[list[float]]) -> bool:
+    """判断两个房间多边形内部是否重叠；共墙、共边不算重叠。"""
+    n, m = len(a), len(b)
+    for i in range(n):
+        for j in range(m):
+            if _proper_cross(a[i], a[(i + 1) % n], b[j], b[(j + 1) % m]):
+                return True
+    if any(_point_in_polygon(p[0], p[1], b, allow_boundary=False) for p in a):
+        return True
+    if any(_point_in_polygon(p[0], p[1], a, allow_boundary=False) for p in b):
+        return True
+    ca, cb = _centroid(a), _centroid(b)
+    return (_point_in_polygon(ca[0], ca[1], b, allow_boundary=False)
+            or _point_in_polygon(cb[0], cb[1], a, allow_boundary=False))
+
+
+def _furniture_corners(x: float, y: float, w: float, h: float,
+                       rotation: float) -> list[tuple[float, float]]:
+    cx, cy = x + w / 2, y + h / 2
+    rad = math.radians(rotation)
+    cos, sin = math.cos(rad), math.sin(rad)
+    return [(cx + (px - cx) * cos - (py - cy) * sin,
+             cy + (px - cx) * sin + (py - cy) * cos)
+            for px, py in ((x, y), (x + w, y), (x + w, y + h), (x, y + h))]
+
+
+def _furniture_fits(x: float, y: float, w: float, h: float, rotation: float,
+                    polygon: list[list[float]]) -> bool:
+    corners = _furniture_corners(x, y, w, h, rotation)
+    if not all(_point_in_polygon(px, py, polygon) for px, py in corners):
+        return False
+    cx = sum(p[0] for p in corners) / 4
+    cy = sum(p[1] for p in corners) / 4
+    return _point_in_polygon(cx, cy, polygon)
+
+
 def _walls(value, polygon: list[list[float]]) -> list[list[float]]:
     if value is None:
         return catalog.walls_from_polygon(polygon)
@@ -113,11 +195,33 @@ class InventoryService:
         self.drivers = drivers
 
     # ---------- 房间 ----------
+    def _ensure_no_overlap(self, polygon: list[list[float]],
+                           exclude_id: str | None = None) -> None:
+        for existing in self.repo.list_rooms():
+            if existing["id"] == exclude_id:
+                continue
+            if _polygons_overlap(polygon, existing["polygon"]):
+                raise DomainError("ROOM_OVERLAP",
+                                  f"房间范围与「{existing['name']}」重叠", 409)
+
+    def _ensure_furniture_fits(self, room_id: str,
+                               polygon: list[list[float]]) -> None:
+        for item in self.repo.list_furniture(room_id):
+            ftype = self.repo.get_furniture_type(item["typeId"])
+            if ftype is None:
+                continue
+            if not _furniture_fits(item["x"], item["y"], ftype["w"], ftype["h"],
+                                   item["rotation"], polygon):
+                raise DomainError(
+                    "ROOM_FURNITURE_OUT_OF_BOUNDS",
+                    f"家具「{item['name']}」将超出新房间范围，请先移动或删除", 409)
+
     def create_room(self, data: dict) -> dict:
         name = _name(data.get("name"), "房间名称")
         if self.repo.room_name_exists(name):
             raise DomainError("ROOM_NAME_EXISTS", f"房间名称「{name}」已存在", 409)
         polygon = _polygon(data.get("polygon"))
+        self._ensure_no_overlap(polygon)
         room = {
             "id": self.repo.next_room_id(),
             "name": name,
@@ -138,6 +242,8 @@ class InventoryService:
             patch["name"] = name
         if "polygon" in data:
             polygon = _polygon(data["polygon"])
+            self._ensure_no_overlap(polygon, exclude_id=room_id)
+            self._ensure_furniture_fits(room_id, polygon)
             patch["polygon"] = polygon
             patch["walls"] = _walls(data.get("walls"), polygon)
         elif "walls" in data:
@@ -205,6 +311,9 @@ class InventoryService:
                 return candidate
 
     def update_device(self, device_id: str, data: dict) -> dict:
+        current = self.repo.get_device(device_id)
+        if current is None:
+            raise DomainError("DEVICE_NOT_FOUND", "设备不存在", 404)
         patch: dict = {}
         if "name" in data:
             patch["name"] = _name(data["name"], "设备名称")
@@ -213,10 +322,17 @@ class InventoryService:
             if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
                 raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
             patch["roomId"] = room_id
+        unbound: list[dict] = []
+        if patch.get("roomId", current["roomId"]) != current["roomId"]:
+            # 设备换房后无法继续与旧房间家具保持绑定，自动解绑并回传明细。
+            for item in self.repo.list_furniture():
+                if item["deviceId"] == device_id:
+                    self.repo.update_furniture(item["id"], {"deviceId": None})
+                    unbound.append({"id": item["id"], "name": item["name"]})
         device = self.repo.update_device(device_id, patch)
         if device is None:
             raise DomainError("DEVICE_NOT_FOUND", "设备不存在", 404)
-        return device
+        return {**device, "unboundFurniture": unbound}
 
     def delete_device(self, device_id: str) -> dict:
         if not self.repo.delete_device(device_id):
@@ -282,9 +398,18 @@ class InventoryService:
             if item["id"] != exclude_fid and item["deviceId"] == device_id:
                 raise DomainError("DEVICE_ALREADY_BOUND", "该设备已绑定其他家具", 409)
 
+    def _geometry(self, x, y, rotation, ftype: dict, polygon: list[list[float]]) -> tuple:
+        rotation_value = 0 if rotation is None else rotation
+        if isinstance(rotation_value, bool) or not isinstance(rotation_value, int):
+            raise DomainError("INVALID_GEOMETRY", "旋转角必须是整数")
+        if not _furniture_fits(x, y, ftype["w"], ftype["h"], rotation_value, polygon):
+            raise DomainError("FURNITURE_OUT_OF_ROOM", "家具超出房间范围", 400)
+        return x, y, rotation_value % 360
+
     def create_furniture(self, data: dict) -> dict:
         room_id = data.get("roomId")
-        if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
+        room = self.repo.get_room(room_id) if isinstance(room_id, str) else None
+        if room is None:
             raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
         type_id = data.get("typeId")
         furniture_type = self.repo.get_furniture_type(type_id) if isinstance(type_id, str) else None
@@ -293,14 +418,17 @@ class InventoryService:
         device_id = data.get("deviceId")
         self._validate_binding(device_id, room_id)
         name = _name(data.get("name") or furniture_type["name"], "家具名称")
-        x, y = _number(data.get("x", 0)), _number(data.get("y", 0))
-        if not (0 <= x <= CANVAS_W and 0 <= y <= CANVAS_H):
-            raise DomainError("INVALID_GEOMETRY", "家具坐标超出画布范围")
-        rotation = data.get("rotation", 0)
-        if isinstance(rotation, bool) or not isinstance(rotation, int):
-            raise DomainError("INVALID_GEOMETRY", "旋转角必须是整数")
+        if data.get("x") is None:
+            # 未指定坐标时放到房间中心，避免默认 (0,0) 落在房间外。
+            cx, cy = _centroid(room["polygon"])
+            x = round(cx - furniture_type["w"] / 2, 1)
+            y = round(cy - furniture_type["h"] / 2, 1)
+        else:
+            x, y = _number(data.get("x")), _number(data.get("y", 0))
+        x, y, rotation = self._geometry(x, y, data.get("rotation", 0),
+                                        furniture_type, room["polygon"])
         payload = {"roomId": room_id, "typeId": type_id, "name": name,
-                   "x": x, "y": y, "rotation": rotation % 360, "deviceId": device_id}
+                   "x": x, "y": y, "rotation": rotation, "deviceId": device_id}
         return self.repo.add_furniture(payload)
 
     def update_furniture(self, fid: str, data: dict) -> dict:
@@ -308,13 +436,21 @@ class InventoryService:
         if current is None:
             raise DomainError("FURNITURE_NOT_FOUND", "家具不存在", 404)
         room_id = data.get("roomId", current["roomId"])
-        if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
+        room = self.repo.get_room(room_id) if isinstance(room_id, str) else None
+        if room is None:
             raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
         device_id = data.get("deviceId", current["deviceId"])
         self._validate_binding(device_id, room_id, exclude_fid=fid)
+        furniture_type = self.repo.get_furniture_type(current["typeId"])
+        x = _number(data["x"]) if data.get("x") is not None else current["x"]
+        y = _number(data["y"]) if data.get("y") is not None else current["y"]
+        rotation = data["rotation"] if data.get("rotation") is not None else current["rotation"]
+        x, y, rotation = self._geometry(x, y, rotation, furniture_type, room["polygon"])
+        patch = dict(data)
+        patch.update({"x": x, "y": y, "rotation": rotation, "roomId": room_id})
         if "name" in data:
-            data = {**data, "name": _name(data["name"], "家具名称")}
-        furniture = self.repo.update_furniture(fid, data)
+            patch["name"] = _name(data["name"], "家具名称")
+        furniture = self.repo.update_furniture(fid, patch)
         if furniture is None:
             raise DomainError("FURNITURE_NOT_FOUND", "家具不存在", 404)
         return furniture

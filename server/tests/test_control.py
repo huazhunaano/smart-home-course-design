@@ -39,6 +39,28 @@ def test_idempotent(env):
     assert a["version"] == b["version"] == 2
 
 
+def test_idempotent_scoped_to_device_and_value(env):
+    _, control, _ = env
+    a = run(control.send({"deviceId": "light.entry", "capability": "power", "value": True,
+                          "requestId": "scope"}))
+    b = run(control.send({"deviceId": "light.living", "capability": "power", "value": True,
+                          "requestId": "scope"}))
+    c = run(control.send({"deviceId": "light.entry", "capability": "power", "value": False,
+                          "requestId": "scope"}))
+    assert a["ok"] and b["ok"] and c["ok"]
+    assert b["deviceId"] == "light.living" and b["version"] == 2
+    assert c["deviceId"] == "light.entry" and c["state"]["power"] is False
+
+
+def test_result_carries_updated_at(env):
+    repo, control, sent = env
+    res = run(control.send({"deviceId": "light.entry", "capability": "power", "value": True,
+                            "requestId": "ut"}))
+    assert res["updatedAt"] == repo.get_device("light.entry")["updatedAt"]
+    state_msg = next(p for p in sent if p["type"] == "device.state")
+    assert state_msg["data"]["updatedAt"] == res["updatedAt"]
+
+
 def test_timeout_retries(env):
     repo, control, _ = env
     res = run(control.send({"deviceId": "light.entry", "capability": "power", "value": True,

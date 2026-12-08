@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import time
 import uuid
 from typing import Awaitable, Callable
@@ -32,8 +33,15 @@ class ControlService:
         if asyncio.iscoroutine(r):
             await r
 
-    def _remember(self, request_id: str, result: dict) -> dict:
-        self._idem[request_id] = (time.time(), copy.deepcopy(result))
+    @staticmethod
+    def _idem_key(cmd: dict) -> str:
+        """幂等键必须包含设备、能力与值，避免同一 requestId 跨设备串结果。"""
+        return json.dumps([cmd.get("requestId"), cmd.get("deviceId"),
+                           cmd.get("capability"), cmd.get("value")],
+                          ensure_ascii=False, sort_keys=True, default=str)
+
+    def _remember(self, key: str, result: dict) -> dict:
+        self._idem[key] = (time.time(), copy.deepcopy(result))
         if len(self._idem) > 2000:
             cutoff = time.time() - 600
             for k, (t, _) in list(self._idem.items()):
@@ -43,7 +51,8 @@ class ControlService:
 
     async def send(self, cmd: dict) -> dict:
         request_id = cmd.get("requestId") or uuid.uuid4().hex
-        cached = self._idem.get(request_id)
+        idem_key = self._idem_key({**cmd, "requestId": request_id})
+        cached = self._idem.get(idem_key)
         if cached and time.time() - cached[0] < 600:
             current = self.repo.get_device(cmd["deviceId"])
             if current is not None and current["state"].get("online", True):
@@ -79,32 +88,36 @@ class ControlService:
                 return self._fail(request_id, device["id"], ack.get("error", "DEVICE_REJECTED"),
                                   started, attempts, None, ack.get("state"))
             state = {**ack["state"], "online": True}
-            version = await self._persist(device["id"], state, device["version"],
-                                          cmd.get("source", "manual"))
-            if version is None:
+            persisted = await self._persist(device["id"], state, device["version"],
+                                            cmd.get("source", "manual"))
+            if persisted is None:
                 return self._fail(request_id, device["id"], "VERSION_CONFLICT", started, attempts)
+            version, updated_at = persisted
             result = {
                 "requestId": request_id, "deviceId": device["id"], "ok": True, "error": None,
                 "capability": cmd["capability"], "value": cmd["value"],
-                "state": state, "version": version,
+                "state": state, "version": version, "updatedAt": updated_at,
                 "latencyMs": int((time.perf_counter() - started) * 1000), "attempts": attempts,
             }
             await self._emit({"type": "command.result", "data": result})
             await self._emit({"type": "device.state",
                               "data": {"deviceId": device["id"], "state": state,
-                                       "version": version, "ts": time.time()}})
-            return self._remember(request_id, result)
+                                       "version": version, "updatedAt": updated_at,
+                                       "ts": time.time()}})
+            return self._remember(idem_key, result)
 
         if last_error == "DEVICE_TIMEOUT":
             snapshot = driver.snapshot() if hasattr(driver, "snapshot") else {}
             offline = {**snapshot, "online": False}
-            version = await self._persist(device["id"], offline, device["version"], "system:offline")
-            if version is not None:
+            persisted = await self._persist(device["id"], offline, device["version"], "system:offline")
+            if persisted is not None:
+                version, updated_at = persisted
                 await self._emit({"type": "device.state",
                                   "data": {"deviceId": device["id"], "state": offline,
-                                           "version": version, "ts": time.time()}})
+                                           "version": version, "updatedAt": updated_at,
+                                           "ts": time.time()}})
                 return self._fail(request_id, device["id"], last_error, started, attempts,
-                                  state=offline, version=version)
+                                  state=offline, version=version, updated_at=updated_at)
 
         return self._fail(request_id, device["id"], last_error, started, attempts)
 
@@ -128,19 +141,22 @@ class ControlService:
             return self._fail(request_id, device_id, f"DRIVER_ERROR:{type(exc).__name__}",
                               started, 1)
         state = {**ack["state"], "online": True}
-        version = await self._persist(device_id, state, device["version"], "system:reconnect")
-        if version is None:
+        persisted = await self._persist(device_id, state, device["version"], "system:reconnect")
+        if persisted is None:
             return self._fail(request_id, device_id, "VERSION_CONFLICT", started, 1)
+        version, updated_at = persisted
         result = {"requestId": request_id, "deviceId": device_id, "ok": True, "error": None,
                   "capability": "reconnect", "value": True, "state": state, "version": version,
+                  "updatedAt": updated_at,
                   "latencyMs": int((time.perf_counter() - started) * 1000), "attempts": 1}
         await self._emit({"type": "command.result", "data": result})
         await self._emit({"type": "device.state",
                           "data": {"deviceId": device_id, "state": state,
-                                   "version": version, "ts": time.time()}})
+                                   "version": version, "updatedAt": updated_at, "ts": time.time()}})
         return result
 
-    async def _persist(self, device_id: str, state: dict, expected: int, source: str) -> int | None:
+    async def _persist(self, device_id: str, state: dict, expected: int,
+                       source: str) -> tuple[int, str] | None:
         try:
             return self.repo.save_state(device_id, state, expected, source)
         except VersionConflict:
@@ -155,7 +171,7 @@ class ControlService:
     @staticmethod
     def _fail(request_id: str, device_id: str, error: str, started: float, attempts: int,
               detail: str | None = None, state: dict | None = None,
-              version: int | None = None) -> dict:
+              version: int | None = None, updated_at: str | None = None) -> dict:
         out = {"requestId": request_id, "deviceId": device_id, "ok": False, "error": error,
                "latencyMs": int((time.perf_counter() - started) * 1000), "attempts": attempts}
         if detail:
@@ -164,6 +180,8 @@ class ControlService:
             out["state"] = state
         if version is not None:
             out["version"] = version
+        if updated_at is not None:
+            out["updatedAt"] = updated_at
         return out
 
     async def dispatch(self, plans: list[dict], *, scene_id: str | None = None,

@@ -81,6 +81,8 @@ button { cursor: pointer; }
 }
 
 .scene-card:hover { border-color: #999; background: #fcfcfc; }
+.scene-card:disabled { opacity: .5; cursor: not-allowed; background: #f7f7f7; }
+.scene-card:disabled:hover { border-color: var(--line); background: #f7f7f7; }
 
 .scene-glyph {
   width: 30px; height: 30px; border-radius: 8px;
@@ -311,6 +313,10 @@ button { cursor: pointer; }
 .btn.danger:hover { background: #f2f2f2; border-color: #111; }
 
 .furniture-actions { display: flex; gap: 8px; margin-top: 12px; }
+
+.fault { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #e4e4e4; }
+.fault h4 { font-size: 11px; color: var(--sub); margin: 0 0 6px; letter-spacing: .06em; }
+.fault .row { justify-content: flex-start; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
 
 .readonly { margin-top: 14px; }
 .readonly h4 { font-size: 11px; color: var(--sub); margin: 0 0 6px; letter-spacing: .06em; }

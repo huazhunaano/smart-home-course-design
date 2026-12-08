@@ -9,7 +9,7 @@ type Props = {
   roomFurniture: Furniture[];
   furniture: Furniture | null;
   onSelect: (id: string) => void;
-  onCommand: (deviceId: string, capability: string, value: unknown) => Promise<void>;
+  onCommand: (deviceId: string, capability: string, value: unknown, requestId?: string) => Promise<void>;
   onRetry?: () => void;
   onReconnect?: (deviceId: string) => void;
   canRetry?: boolean;
@@ -87,6 +87,10 @@ function changedFields(next: DeviceState, prev?: DeviceState): string[] {
   const keys = Object.keys(next);
   if (!prev) return keys.filter((k) => k !== "online").slice(0, 4);
   return keys.filter((k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k])).slice(0, 4);
+}
+
+function faultId(): string {
+  return Math.random().toString(16).slice(2) + Date.now().toString(16);
 }
 
 function sourceText(source: string): string {
@@ -287,6 +291,28 @@ export function DevicePanel(props: Props) {
           );
         })}
       </div>
+
+      {caps.includes("power") && (
+        <div className="fault">
+          <h4>故障注入</h4>
+          <p className="hint">模拟设备超时或拒绝，验证重试、离线标记与恢复流程。</p>
+          <div className="row">
+            <button className="btn small" disabled={locked}
+              onClick={() => onCommand(device.id, "power", !isOn, `timeout-${faultId()}`)}>
+              模拟超时
+            </button>
+            <button className="btn small" disabled={locked}
+              onClick={() => onCommand(device.id, "power", !isOn, `reject-${faultId()}`)}>
+              模拟拒绝
+            </button>
+            {offline && props.onReconnect && (
+              <button className="btn small" onClick={() => props.onReconnect?.(device.id)}>
+                恢复连接
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {readonly.length > 0 && (
         <div className="readonly">

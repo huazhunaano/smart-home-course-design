@@ -57,13 +57,13 @@ CREATE TABLE IF NOT EXISTS furniture (
 """
 
 FURNITURE_SEED = [
-    ("f1", "R2", "sofa", "客厅沙发", 560, 60, 0, None),
+    ("f1", "R2", "sofa", "客厅沙发", 500, 60, 0, None),
     ("f2", "R2", "tv_cabinet", "电视柜", 560, 380, 0, "tv.living"),
     ("f3", "R5", "bed_double", "主卧双人床", 120, 220, 0, None),
-    ("f4", "R5", "wardrobe", "主卧衣柜", 340, 160, 0, None),
+    ("f4", "R5", "wardrobe", "主卧衣柜", 180, 160, 0, None),
     ("f5", "R5", "nightstand", "主卧床头柜", 40, 180, 0, "light.master"),
-    ("f6", "R6", "bed_single", "次卧床", 80, 520, 0, None),
-    ("f7", "R7", "bed_single", "老人床", 480, 650, 0, "light.elder"),
+    ("f6", "R6", "bed_single", "次卧床", 80, 480, 90, None),
+    ("f7", "R7", "bed_single", "老人床", 480, 600, 90, "light.elder"),
     ("f8", "R3", "dining_table", "餐桌", 950, 60, 0, None),
     ("f9", "R4", "desk", "厨房操作台", 980, 330, 0, "ricecooker.kitchen"),
     ("f10", "R8", "desk", "洗手台", 430, 440, 0, None),
@@ -97,7 +97,7 @@ class Repository:
                 continue
             latest = self._conn.execute(
                 "SELECT temperature, humidity FROM env_samples WHERE room_id = ? "
-                "ORDER BY id DESC LIMIT 1", (room_id,)).fetchone()
+                "ORDER BY ts DESC, id DESC LIMIT 1", (room_id,)).fetchone()
             base_t = latest["temperature"] if latest else 26.0
             base_h = latest["humidity"] if latest else 55.0
             for k in range(need, 0, -1):
@@ -240,6 +240,8 @@ class Repository:
     def delete_room(self, room_id: str) -> bool:
         with self.transaction() as c:
             cur = c.execute("DELETE FROM rooms WHERE id=?", (room_id,))
+            if cur.rowcount:
+                c.execute("DELETE FROM env_samples WHERE room_id=?", (room_id,))
         return cur.rowcount > 0
 
     # ---------- 设备 ----------
@@ -331,10 +333,12 @@ class Repository:
         with self._lock:
             if room_id:
                 r = self._conn.execute(
-                    "SELECT * FROM env_samples WHERE room_id = ? ORDER BY id DESC LIMIT 1",
+                    "SELECT * FROM env_samples WHERE room_id = ? "
+                    "ORDER BY ts DESC, id DESC LIMIT 1",
                     (room_id,)).fetchone()
             else:
-                r = self._conn.execute("SELECT * FROM env_samples ORDER BY id DESC LIMIT 1").fetchone()
+                r = self._conn.execute(
+                    "SELECT * FROM env_samples ORDER BY ts DESC, id DESC LIMIT 1").fetchone()
         if not r:
             return None
         return {"roomId": r["room_id"], "temperature": r["temperature"],
@@ -346,22 +350,29 @@ class Repository:
                       (room_id, temperature, humidity, now_iso()))
 
     def env_history(self, room_id: str | None = None, limit: int = 60) -> list[dict]:
-        sql = "SELECT * FROM env_samples"
+        # 先按时间取最新 N 条，再按时间正序返回，避免回填旧样本打乱曲线。
+        inner = "SELECT * FROM env_samples"
         args: list = []
         if room_id:
-            sql += " WHERE room_id = ?"
+            inner += " WHERE room_id = ?"
             args.append(room_id)
-        sql += " ORDER BY id DESC LIMIT ?"
+        inner += " ORDER BY ts DESC, id DESC LIMIT ?"
         args.append(limit)
+        sql = f"SELECT * FROM ({inner}) ORDER BY ts ASC, id ASC"
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [{"id": r["id"], "roomId": r["room_id"], "temperature": r["temperature"],
-                 "humidity": r["humidity"], "ts": r["ts"]} for r in reversed(rows)]
+                 "humidity": r["humidity"], "ts": r["ts"]} for r in rows]
 
     def list_scenes(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM scenes ORDER BY rowid").fetchall()
         return [{"id": r["id"], "name": r["name"], "enabled": bool(r["enabled"])} for r in rows]
+
+    def get_scene(self, scene_id: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM scenes WHERE id = ?", (scene_id,)).fetchone()
+        return {"id": r["id"], "name": r["name"], "enabled": bool(r["enabled"])} if r else None
 
     # ---------- 家具类型 ----------
     def furniture_types(self) -> list[dict]:
@@ -433,7 +444,8 @@ class Repository:
                 "deviceId": r["device_id"]}
 
     # ---------- 写：状态与家具 ----------
-    def save_state(self, device_id: str, state: dict, expected_version: int, source: str) -> int:
+    def save_state(self, device_id: str, state: dict, expected_version: int,
+                   source: str) -> tuple[int, str]:
         ts = now_iso()
         payload = json.dumps(state, ensure_ascii=False)
         with self.transaction() as c:
@@ -444,8 +456,9 @@ class Repository:
                 raise VersionConflict(device_id)
             c.execute("INSERT INTO state_logs(device_id,state,source,ts) VALUES (?,?,?,?)",
                       (device_id, payload, source, ts))
-            row = c.execute("SELECT version FROM device_states WHERE device_id=?", (device_id,)).fetchone()
-        return row["version"]
+            row = c.execute("SELECT version, updated_at FROM device_states WHERE device_id=?",
+                            (device_id,)).fetchone()
+        return row["version"], row["updated_at"]
 
     def add_furniture(self, data: dict) -> dict:
         fid = data.get("id") or "f" + uuid.uuid4().hex[:8]
