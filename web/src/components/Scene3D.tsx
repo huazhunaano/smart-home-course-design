@@ -68,6 +68,16 @@ function stateSummary(d: Device) {
   return rows;
 }
 
+function cssColor(name: string, fallback: number): number {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  if (!raw) return fallback;
+  const hex = raw.match(/^#([0-9a-fA-F]{6})$/);
+  if (hex) return parseInt(hex[1], 16);
+  const rgb = raw.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (rgb) return (Number(rgb[1]) << 16) | (Number(rgb[2]) << 8) | Number(rgb[3]);
+  return fallback;
+}
+
 export function Scene3D(props: Props) {
   const { room, device, devices, furniture, types, onExit } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -82,7 +92,7 @@ export function Scene3D(props: Props) {
     if (!host) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xf6f6f6);
+    scene.background = new THREE.Color(cssColor("--scene-bg", 0xf6f6f6));
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -117,8 +127,9 @@ export function Scene3D(props: Props) {
     controls.maxPolarAngle = Math.PI / 2.08;
     controls.update();
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xe0e0e0, 1.5));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+    scene.add(new THREE.HemisphereLight(
+      cssColor("--scene-light", 0xffffff), cssColor("--scene-ground-light", 0xe0e0e0), 1.5));
+    const sun = new THREE.DirectionalLight(cssColor("--scene-sun", 0xffffff), 1.8);
     sun.position.set(6, 11, 5);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -139,7 +150,8 @@ export function Scene3D(props: Props) {
       mesh.receiveShadow = true;
       if (outline) {
         const eg = new THREE.EdgesGeometry(geo);
-        const em = new THREE.LineBasicMaterial({ color: 0x2b2b2b, transparent: true, opacity: 0.8 });
+        const em = new THREE.LineBasicMaterial({ color: cssColor("--scene-line", 0x2b2b2b),
+          transparent: true, opacity: 0.8 });
         disposables.push(eg, em);
         mesh.add(new THREE.LineSegments(eg, em));
       }
@@ -148,7 +160,8 @@ export function Scene3D(props: Props) {
 
     // 地面与房间地板
     const groundGeo = new THREE.PlaneGeometry(60, 60);
-    const groundMat = new THREE.MeshStandardMaterial({ color: 0xededed, roughness: 1 });
+    const groundMat = new THREE.MeshStandardMaterial({
+      color: cssColor("--scene-ground", 0xededed), roughness: 1 });
     disposables.push(groundGeo, groundMat);
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
@@ -159,7 +172,8 @@ export function Scene3D(props: Props) {
     const pts = room.polygon.map((p) => new THREE.Vector2(wx(p[0]), p[1] * CM));
     const shape = new THREE.Shape(pts);
     const floorGeo = new THREE.ShapeGeometry(shape);
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, side: THREE.DoubleSide });
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: cssColor("--scene-floor", 0xffffff), roughness: 0.95, side: THREE.DoubleSide });
     disposables.push(floorGeo, floorMat);
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
@@ -171,7 +185,8 @@ export function Scene3D(props: Props) {
       ...room.polygon.map((p) => new THREE.Vector3(wx(p[0]), 0.004, wz(p[1]))),
       new THREE.Vector3(wx(room.polygon[0][0]), 0.004, wz(room.polygon[0][1])),
     ]);
-    const outlineMat = new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.5 });
+    const outlineMat = new THREE.LineBasicMaterial({
+      color: cssColor("--scene-outline", 0x333333), transparent: true, opacity: 0.5 });
     disposables.push(outlineGeo, outlineMat);
     scene.add(new THREE.Line(outlineGeo, outlineMat));
 
@@ -188,7 +203,7 @@ export function Scene3D(props: Props) {
       const bx = wx(bxCm), bz = wz(bzCm);
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 0.01) continue;
-      const wall = box(len, WALL_H, WALL_T, 0xdedede);
+      const wall = box(len, WALL_H, WALL_T, cssColor("--scene-wall", 0xdedede));
       wall.position.set((ax + bx) / 2, WALL_H / 2, (az + bz) / 2);
       wall.rotation.y = Math.atan2(-(bz - az), bx - ax);
       scene.add(wall);
@@ -201,7 +216,7 @@ export function Scene3D(props: Props) {
       const w = (t?.w ?? 80) * CM;
       const d = (t?.h ?? 60) * CM;
       const h = FURNITURE_H[f.typeId] ?? 0.7;
-      const mesh = box(w, h, d, 0xebebeb);
+      const mesh = box(w, h, d, cssColor("--scene-furniture", 0xebebeb));
       mesh.position.set(wx(f.x) + w / 2, h / 2, wz(f.y) - d / 2);
       mesh.rotation.y = (-f.rotation * Math.PI) / 180;
       scene.add(mesh);
@@ -211,8 +226,10 @@ export function Scene3D(props: Props) {
     markers.current.clear();
     const poleGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.72, 12);
     const poleTallGeo = new THREE.CylinderGeometry(0.03, 0.03, 1.5, 16);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0xa8a8a8, roughness: 0.8 });
-    const poleTallMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.6 });
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: cssColor("--scene-pole", 0xa8a8a8), roughness: 0.8 });
+    const poleTallMat = new THREE.MeshStandardMaterial({
+      color: cssColor("--scene-pole-active", 0x333333), roughness: 0.6 });
     disposables.push(poleGeo, poleTallGeo, poleMat, poleTallMat);
     const ballGeo = new THREE.SphereGeometry(1, 24, 16);
     disposables.push(ballGeo);
@@ -230,7 +247,9 @@ export function Scene3D(props: Props) {
       pole.castShadow = true;
       scene.add(pole);
 
-      const mat = new THREE.MeshStandardMaterial({ color: on ? 0x111111 : 0xdcdcdc, roughness: 0.4 });
+      const mat = new THREE.MeshStandardMaterial({
+        color: on ? cssColor("--scene-device-on", 0x111111)
+                  : cssColor("--scene-device-off", 0xdcdcdc), roughness: 0.4 });
       disposables.push(mat);
       const ball = new THREE.Mesh(ballGeo, mat);
       ball.scale.setScalar(active ? 0.18 : 0.1);
@@ -239,7 +258,9 @@ export function Scene3D(props: Props) {
       scene.add(ball);
 
       const ringGeo = new THREE.RingGeometry(0.16, 0.21, 36);
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0x777777, side: THREE.DoubleSide, transparent: true, opacity: 0.7 });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: cssColor("--scene-ring", 0x777777), side: THREE.DoubleSide,
+        transparent: true, opacity: 0.7 });
       disposables.push(ringGeo, ringMat);
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.rotation.x = -Math.PI / 2;
@@ -249,7 +270,9 @@ export function Scene3D(props: Props) {
 
       if (active) {
         const haloGeo = new THREE.RingGeometry(0.4, 0.48, 48);
-        const haloMat = new THREE.MeshBasicMaterial({ color: 0x111111, side: THREE.DoubleSide, transparent: true, opacity: 0.55 });
+        const haloMat = new THREE.MeshBasicMaterial({
+          color: cssColor("--scene-halo", 0x111111), side: THREE.DoubleSide,
+          transparent: true, opacity: 0.55 });
         disposables.push(haloGeo, haloMat);
         const halo = new THREE.Mesh(haloGeo, haloMat);
         halo.rotation.x = -Math.PI / 2;
@@ -308,7 +331,8 @@ export function Scene3D(props: Props) {
       const m = markers.current.get(d.id);
       if (!m) continue;
       const on = d.state?.power === true;
-      (m.ball.material as THREE.MeshStandardMaterial).color.set(on ? 0x111111 : 0xdcdcdc);
+      (m.ball.material as THREE.MeshStandardMaterial).color.set(
+        on ? cssColor("--scene-device-on", 0x111111) : cssColor("--scene-device-off", 0xdcdcdc));
       m.ring.visible = on;
     }
   }, [devices]);

@@ -9,6 +9,8 @@ import { SceneReport } from "./components/SceneReport";
 import { LoginScreen } from "./components/LoginScreen";
 import { PerfMeter } from "./components/PerfMeter";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { ThemeToggle } from "./components/ThemeToggle";
+import { SceneIcon } from "./components/icons";
 import { getToken, setToken } from "./auth";
 import type {
   Device,
@@ -58,6 +60,14 @@ const SCENE_DESC: Record<string, string> = {
   night: "夜灯 · 镜前灯",
 };
 
+type Theme = "light" | "dark";
+
+function initialTheme(): Theme {
+  const stored = window.localStorage.getItem("smarthome_theme");
+  if (stored === "light" || stored === "dark") return stored;
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+
 export default function App() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -89,6 +99,10 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => !window.matchMedia("(max-width: 1400px), (max-height: 820px)").matches);
+  const [libraryOpen, setLibraryOpen] = useState(false);
 
   const notify = useCallback((text: string, bad = false) => {
     setToast({ text, bad });
@@ -140,6 +154,24 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("smarthome_theme", theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#141412" : "#f3f1ec");
+  }, [theme]);
+
+  useEffect(() => {
+    if (selectedDevice || selectedFurniture) setInspectorOpen(true);
+  }, [selectedDevice, selectedFurniture]);
+
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 1400px), (max-height: 820px)");
+    const onChange = () => setInspectorOpen(!query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
   const loadEnv = useCallback(async (roomId: string) => {
     try {
       const rows = await api.envHistory(roomId, 60);
@@ -190,6 +222,8 @@ export default function App() {
 
   const roomDevices = useMemo(() => devices.filter((d) => d.roomId === selectedRoom), [devices, selectedRoom]);
   const roomFurniture = useMemo(() => furniture.filter((f) => f.roomId === selectedRoom), [furniture, selectedRoom]);
+  const selectedRoomData = rooms.find((r) => r.id === selectedRoom) ?? null;
+  const onlineCount = devices.filter((d) => d.state?.online !== false).length;
   const currentDevice = devices.find((d) => d.id === selectedDevice) ?? null;
   const currentFurniture = furniture.find((f) => f.id === selectedFurniture) ?? null;
   const searching = !!debouncedQuery || !!typeFilter;
@@ -357,7 +391,8 @@ export default function App() {
       setFurniture((prev) => [...prev, created]);
       setSelectedFurniture(created.id);
       setSelectedDevice(null);
-      notify(`已添加「${created.name}」，可在右侧旋转或删除`);
+      setLibraryOpen(false);
+      notify(`已添加「${created.name}」，可在控制面板旋转或删除`);
     } catch (e: any) {
       notify(String(e.message || e), true);
     }
@@ -463,10 +498,15 @@ export default function App() {
     return (
       <div className="app">
         <header className="appbar">
-          <div className="brand"><div className="logo">⌂</div><div><h1>智能家居控制台</h1><p>正在载入…</p></div></div>
+          <div className="brand">
+            <div className="logo">⌂</div>
+            <div><h1>智能家居</h1><p>正在载入空间与设备…</p></div>
+          </div>
         </header>
+        <div className="roombar skeleton-roombar">
+          <div className="sk sk-chip" /><div className="sk sk-chip" /><div className="sk sk-chip" />
+        </div>
         <div className="skeleton-layout">
-          <div className="sk sk-rail" />
           <div className="sk sk-stage" />
           <div className="sk sk-inspector" />
         </div>
@@ -480,103 +520,164 @@ export default function App() {
         <div className="brand">
           <div className="logo">⌂</div>
           <div>
-            <h1>智能家居控制台</h1>
-            <p>第 18 组 · 平面图 · 五层架构</p>
+            <h1>智能家居</h1>
+            <p>第 18 组 · 全屋 {allOn}/{devices.length} 开启 · {onlineCount} 台在线</p>
           </div>
         </div>
+
+        <div className="home-status">
+          <span className={online ? "status-dot online" : "status-dot"} />
+          <div>
+            <b>{online ? "家中一切正常" : "正在连接中枢"}</b>
+            <em>{rooms.length} 个空间 · {devices.length} 台设备 · {furniture.length} 件家具</em>
+          </div>
+        </div>
+
         <div className="appbar-right">
-          <button className="btn small" onClick={() => setSettingsOpen(true)}>运行配置</button>
-          <button className="btn small" onClick={() => setManageOpen(true)}>空间管理</button>
+          <ThemeToggle theme={theme} onToggle={() => setTheme(theme === "dark" ? "light" : "dark")} />
+          <button className="ghost-btn" onClick={() => setSettingsOpen(true)}>运行配置</button>
+          <button className="ghost-btn" onClick={() => setManageOpen(true)}>空间管理</button>
           {authRequired && (
-            <button className="btn small" onClick={() => { setToken(null); setAuthState("required"); }}>
+            <button className="ghost-btn" onClick={() => { setToken(null); setAuthState("required"); }}>
               退出
             </button>
           )}
-          <span className={online ? "pill online" : "pill"}><i className="pulse" />{online ? "实时在线" : "重连中"}</span>
+          <button className={online ? "pill online" : "pill"} onClick={() => setInspectorOpen((v) => !v)}>
+            <i className="pulse" />{online ? "实时在线" : "重连中"}
+          </button>
         </div>
       </header>
 
-      <section className="scene-row">
-        {scenes.map((s) => (
-          <button key={s.id} className={s.enabled ? "scene-card" : "scene-card disabled"}
-            disabled={!s.enabled} title={s.enabled ? undefined : "该场景已停用"}
-            onClick={() => onTrigger(s)}>
-            <span className="scene-glyph">{s.name.slice(0, 1)}</span>
-            <span className="scene-text">
-              <b>{s.name}</b>
-              <em>{s.enabled ? (SCENE_DESC[s.id] ?? "一键执行") : "已停用"}</em>
-            </span>
-          </button>
-        ))}
-        {progress && <span className="progress-pill">{progress}</span>}
-      </section>
+      <nav className="roombar">
+        <div className="room-tabs">
+          {rooms.map((r) => {
+            const total = devices.filter((d) => d.roomId === r.id).length;
+            const on = devices.filter((d) => d.roomId === r.id && d.state?.power).length;
+            const offline = devices.filter((d) => d.roomId === r.id && d.state?.online === false).length;
+            return (
+              <button key={r.id} className={r.id === selectedRoom ? "room-tab active" : "room-tab"}
+                onClick={() => { setSelectedRoom(r.id); setSelectedDevice(null); setSelectedFurniture(null); }}>
+                <span className={offline ? "room-dot offline" : on ? "room-dot on" : "room-dot"} />
+                <span className="room-tab-name">{r.name}</span>
+                <em>{on}/{total}</em>
+              </button>
+            );
+          })}
+        </div>
 
-      <main className="workspace">
-        <aside className="rail">
-          <h3>搜索设备</h3>
-          <div className="search-box">
+        <div className="roombar-tools">
+          <div className="searchbar">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" />
+              <path d="m16 16 4 4" />
+            </svg>
             <input value={query} onChange={(e) => setQuery(e.target.value)}
-              placeholder="名称或 ID" />
-            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-              <option value="">全部类别</option>
+              placeholder="搜索设备或房间" />
+            {(query || typeFilter) && (
+              <button className="search-clear" onClick={() => { setQuery(""); setTypeFilter(""); }}
+                aria-label="清空筛选">×</button>
+            )}
+            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} aria-label="设备类别">
+              <option value="">全部</option>
               {deviceTypes.map((t) => (
                 <option key={t.type} value={t.type}>{t.name}</option>
               ))}
             </select>
-            {(query || typeFilter) && (
-              <button className="btn small" onClick={() => { setQuery(""); setTypeFilter(""); }}>
-                清空筛选
-              </button>
+
+            {searching && (
+              <div className="search-pop">
+                <div className="search-pop-head">
+                  <b>筛选结果</b>
+                  <span>{matchedDevices.length} 台设备</span>
+                </div>
+                {matchedDevices.slice(0, 7).map((d) => (
+                  <button key={d.id} className="search-item"
+                    onClick={() => {
+                      setSelectedDevice(d.id);
+                      setSelectedFurniture(null);
+                      setSelectedRoom(d.roomId);
+                      setQuery("");
+                      setTypeFilter("");
+                    }}>
+                    <span>{d.name}</span>
+                    <em>{rooms.find((r) => r.id === d.roomId)?.name ?? d.roomId}</em>
+                  </button>
+                ))}
+                {matchedDevices.length === 0 && (
+                  <p className="search-empty">未找到匹配设备，试试其他关键字。</p>
+                )}
+              </div>
             )}
           </div>
-          {searching && (
-            <div className="search-results">
-              <p className="hint">命中 {matchedDevices.length} 台设备</p>
-              {matchedDevices.slice(0, 8).map((d) => (
-                <button key={d.id} className="search-item"
-                  onClick={() => {
-                    setSelectedDevice(d.id);
-                    setSelectedFurniture(null);
-                    setSelectedRoom(d.roomId);
-                  }}>
-                  <span>{d.name}</span>
-                  <em>{rooms.find((r) => r.id === d.roomId)?.name ?? d.roomId}</em>
+          <button className="library-trigger" onClick={() => setLibraryOpen((v) => !v)}>
+            <span>+</span> 家具库
+          </button>
+          <button className="panel-trigger" onClick={() => setInspectorOpen((v) => !v)}>
+            {inspectorOpen ? "收起面板" : "控制面板"}
+          </button>
+        </div>
+      </nav>
+
+      <main className={inspectorOpen ? "workspace" : "workspace inspector-closed"}>
+        <section className="stage">
+          <div className="room-hero">
+            <div className="room-hero-main">
+              <span className="eyebrow">当前空间 · {selectedRoomData?.id ?? "--"}</span>
+              <h2>{selectedRoomData?.name ?? "未选择房间"}</h2>
+              <p>
+                {roomOn}/{roomDevices.length} 台设备开启 · {roomFurniture.length} 件家具
+                {roomDevices.filter((d) => d.state?.online === false).length
+                  ? ` · ${roomDevices.filter((d) => d.state?.online === false).length} 台离线` : ""}
+              </p>
+            </div>
+            <div className="room-hero-env">
+              <div><span>温度</span><b>{env ? env.temperature.toFixed(1) : "--"}<small>℃</small></b></div>
+              <div><span>湿度</span><b>{env ? env.humidity.toFixed(0) : "--"}<small>%</small></b></div>
+            </div>
+            <div className="room-hero-actions">
+              <button className="btn small" onClick={() => setLibraryOpen((v) => !v)}>+ 添加家具</button>
+              <button className="btn small" onClick={onEnter3D}>3D 视图</button>
+            </div>
+          </div>
+
+          <div className="scene-dock">
+            <div className="scene-dock-head">
+              <span className="eyebrow">快捷场景</span>
+              {progress && <span className="progress-pill">{progress}</span>}
+            </div>
+            <div className="scene-cards">
+              {scenes.map((s) => (
+                <button key={s.id} className={s.enabled ? "scene-card" : "scene-card disabled"}
+                  disabled={!s.enabled} title={s.enabled ? undefined : "该场景已停用"}
+                  onClick={() => onTrigger(s)}>
+                  <span className="scene-glyph"><SceneIcon sceneId={s.id} size={20} /></span>
+                  <span className="scene-text">
+                    <b>{s.name}</b>
+                    <em>{s.enabled ? (SCENE_DESC[s.id] ?? "一键执行") : "已停用"}</em>
+                  </span>
+                  <span className="scene-arrow">→</span>
                 </button>
               ))}
-              {matchedDevices.length === 0 && (
-                <p className="hint">未找到匹配设备，请清空筛选后重试。</p>
-              )}
+            </div>
+          </div>
+
+          {libraryOpen && (
+            <div className="library-pop">
+              <div className="library-head">
+                <div><b>家具库</b><span>添加到「{selectedRoomData?.name ?? selectedRoom}」</span></div>
+                <button className="icon-btn" onClick={() => setLibraryOpen(false)} aria-label="关闭家具库">×</button>
+              </div>
+              <div className="library-grid">
+                {types.map((t) => (
+                  <button key={t.id} className="library-item" onClick={() => onAddFurniture(t.id)}>
+                    <FurnitureTypeThumb typeId={t.id} size={30} />
+                    <span>{t.name}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
-          <h3>房间</h3>
-          <div className="room-list">
-            {rooms.map((r) => {
-              const total = devices.filter((d) => d.roomId === r.id).length;
-              const on = devices.filter((d) => d.roomId === r.id && d.state?.power).length;
-              return (
-                <button
-                  key={r.id}
-                  className={r.id === selectedRoom ? "room active" : "room"}
-                  onClick={() => { setSelectedRoom(r.id); setSelectedDevice(null); setSelectedFurniture(null); }}
-                >
-                  <span>{r.name}</span>
-                  <em>{on}/{total}</em>
-                </button>
-              );
-            })}
-          </div>
-          <h3>添加家具</h3>
-          <div className="palette">
-            {types.map((t) => (
-              <button key={t.id} className="chip" onClick={() => onAddFurniture(t.id)}>
-                <FurnitureTypeThumb typeId={t.id} size={24} />
-                <span>{t.name}</span>
-              </button>
-            ))}
-          </div>
-        </aside>
 
-        <section className="stage">
           {sceneRun && (
             <SceneReport
               sceneName={sceneRun.sceneName}
@@ -585,68 +686,89 @@ export default function App() {
               onClose={() => setSceneRun(null)}
             />
           )}
-          <EnvChart samples={envHistory} roomName={rooms.find((r) => r.id === selectedRoom)?.name ?? selectedRoom} />
-          <div className="metrics">
-            <div className="metric">
-              <span>室内环境</span>
-              <b>{env ? `${env.temperature.toFixed(1)}℃` : "--"}</b>
-              <em>{env ? `湿度 ${env.humidity.toFixed(0)}%` : "暂无采样"}</em>
-            </div>
-            <div className="metric">
-              <span>本房间开启</span>
-              <b>{roomOn}<small> / {roomDevices.length}</small></b>
-              <em>{rooms.find((r) => r.id === selectedRoom)?.name}</em>
-            </div>
-            <div className="metric">
-              <span>全屋开启</span>
-              <b>{allOn}<small> / {devices.length}</small></b>
-              <em>{progress || "WebSocket 实时同步"}</em>
-            </div>
-          </div>
-
-          {view3d && currentDevice && currentRoom ? (
-            <Suspense fallback={<div className="scene3d scene3d-loading">正在载入 3D 场景…</div>}>
-              <Scene3D
-                room={currentRoom}
-                device={currentDevice}
-                devices={roomDevices}
+          <div className="plan-area">
+            {view3d && currentDevice && currentRoom ? (
+              <Suspense fallback={<div className="scene3d scene3d-loading">正在载入 3D 场景…</div>}>
+                <Scene3D
+                  key={theme}
+                  room={currentRoom}
+                  device={currentDevice}
+                  devices={roomDevices}
+                  furniture={furniture}
+                  types={types}
+                  onExit={() => setView3d(false)}
+                />
+              </Suspense>
+            ) : (
+              <FloorPlan
+                rooms={rooms}
                 furniture={furniture}
                 types={types}
-                onExit={() => setView3d(false)}
+                devices={devices}
+                selectedRoom={selectedRoom}
+                selectedDevice={selectedDevice}
+                selectedFurniture={selectedFurniture}
+                onSelectRoom={(id) => { setSelectedRoom(id); setSelectedDevice(null); setSelectedFurniture(null); }}
+                onSelectDevice={(id) => {
+                  setSelectedDevice(id);
+                  setSelectedFurniture(null);
+                  const d = devices.find((x) => x.id === id);
+                  if (d) setSelectedRoom(d.roomId);
+                }}
+                onSelectFurniture={(id) => {
+                  setSelectedFurniture(id);
+                  setSelectedDevice(null);
+                  const f = furniture.find((x) => x.id === id);
+                  if (f) setSelectedRoom(f.roomId);
+                }}
+                onMoveFurniture={onMoveFurniture}
+                onCreateRoom={onCreateRoom}
+                onEnter3D={onEnter3D}
+                matchedIds={matchedIds}
+                searching={searching}
               />
-            </Suspense>
-          ) : (
-            <FloorPlan
-              rooms={rooms}
-              furniture={furniture}
-              types={types}
-              devices={devices}
-              selectedRoom={selectedRoom}
-              selectedDevice={selectedDevice}
-              selectedFurniture={selectedFurniture}
-              onSelectRoom={(id) => { setSelectedRoom(id); setSelectedDevice(null); setSelectedFurniture(null); }}
-              onSelectDevice={(id) => {
-                setSelectedDevice(id);
-                setSelectedFurniture(null);
-                const d = devices.find((x) => x.id === id);
-                if (d) setSelectedRoom(d.roomId);
-              }}
-              onSelectFurniture={(id) => {
-                setSelectedFurniture(id);
-                setSelectedDevice(null);
-                const f = furniture.find((x) => x.id === id);
-                if (f) setSelectedRoom(f.roomId);
-              }}
-              onMoveFurniture={onMoveFurniture}
-              onCreateRoom={onCreateRoom}
-              onEnter3D={onEnter3D}
-              matchedIds={matchedIds}
-              searching={searching}
-            />
-          )}
+            )}
+          </div>
+
+          <div className="insights">
+            <EnvChart samples={envHistory} roomName={selectedRoomData?.name ?? selectedRoom} />
+            <div className="metrics">
+              <div className="metric">
+                <span>本房间开启</span>
+                <b>{roomOn}<small> / {roomDevices.length}</small></b>
+                <em>{selectedRoomData?.name}</em>
+              </div>
+              <div className="metric">
+                <span>全屋开启</span>
+                <b>{allOn}<small> / {devices.length}</small></b>
+                <em>{progress || "实时同步中"}</em>
+              </div>
+              <div className="metric">
+                <span>在线设备</span>
+                <b>{onlineCount}<small> / {devices.length}</small></b>
+                <em>{devices.length - onlineCount ? "存在离线设备" : "全部在线"}</em>
+              </div>
+              <div className="metric">
+                <span>房间家具</span>
+                <b>{roomFurniture.length}<small> 件</small></b>
+                <em>可拖动、旋转与绑定</em>
+              </div>
+            </div>
+          </div>
         </section>
 
-        <aside className="inspector">
+        <aside className={inspectorOpen ? "inspector open" : "inspector"}>
+          <div className="inspector-grip" onClick={() => setInspectorOpen((v) => !v)}>
+            <span />
+          </div>
+          <div className="inspector-head">
+            <div>
+              <b>控制面板</b>
+              <span>{currentDevice?.name ?? currentFurniture?.name ?? selectedRoomData?.name ?? "本房间"}</span>
+            </div>
+            <button className="icon-btn" onClick={() => setInspectorOpen(false)}
+              aria-label="收起控制面板">×</button>
+          </div>
           <DevicePanel
             device={currentDevice}
             roomDevices={roomDevices}
@@ -672,6 +794,7 @@ export default function App() {
             error={error}
           />
         </aside>
+
       </main>
 
       <footer className={logOpen ? "logbar open" : "logbar"}>

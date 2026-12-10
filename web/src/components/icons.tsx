@@ -137,3 +137,44 @@ export function DeviceIcon({ type, size = 18 }: Props) {
       );
   }
 }
+
+/** 场景图标：回家、离家、睡眠、起夜。 */
+export function SceneIcon({ sceneId, size = 20 }: { sceneId: string; size?: number }) {
+  const common = {
+    width: size,
+    height: size,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.7,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+  };
+  if (sceneId === "home") {
+    return (
+      <svg {...common}>
+        <path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1v-8Z" />
+      </svg>
+    );
+  }
+  if (sceneId === "away") {
+    return (
+      <svg {...common}>
+        <path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9" />
+      </svg>
+    );
+  }
+  if (sceneId === "sleep") {
+    return (
+      <svg {...common}>
+        <path d="M20 15.5A8 8 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <path d="M20 15.5A8 8 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5Z" />
+      <path d="M17 4v3M15.5 5.5h3" />
+    </svg>
+  );
+}

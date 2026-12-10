@@ -122,6 +122,7 @@ export function FloorPlan(props: Props) {
   const [hover, setHover] = useState<string | null>(null);
   const [hoverFurniture, setHoverFurniture] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
+  const [autoFit, setAutoFit] = useState(true);
   const [drawing, setDrawing] = useState(false);
   const [points, setPoints] = useState<Pt[]>([]);
   const pointsRef = useRef<Pt[]>([]);
@@ -133,6 +134,35 @@ export function FloorPlan(props: Props) {
     [rooms, devices, furniture, types]
   );
   const allWalls = useMemo(() => rooms.flatMap((r) => wallsOf(r)), [rooms]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const fit = () => {
+      if (!autoFit) return;
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      if (!width || !height) return;
+      const next = clamp(height / (width * (800 / 1200)), 0.3, 2);
+      setScale(+next.toFixed(2));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [autoFit]);
+
+  const resetView = () => {
+    const el = scrollRef.current;
+    if (el) {
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      if (width && height) {
+        setScale(+clamp(height / (width * (800 / 1200)), 0.3, 2).toFixed(2));
+      }
+    }
+    setAutoFit(true);
+  };
 
   const onCount = (roomId: string) =>
     devices.filter((d) => d.roomId === roomId && d.state?.power === true).length;
@@ -267,10 +297,12 @@ export function FloorPlan(props: Props) {
           >
             3D 视图
           </button>
-          <button className="icon-btn" onClick={() => setScale((s) => Math.max(0.5, +(s - 0.1).toFixed(2)))} aria-label="缩小">−</button>
+          <button className="icon-btn" aria-label="缩小"
+            onClick={() => { setAutoFit(false); setScale((s) => Math.max(0.3, +(s - 0.1).toFixed(2))); }}>−</button>
           <span className="zoom">{Math.round(scale * 100)}%</span>
-          <button className="icon-btn" onClick={() => setScale((s) => Math.min(2, +(s + 0.1).toFixed(2)))} aria-label="放大">+</button>
-          <button className="icon-btn text" onClick={() => setScale(1)}>复位</button>
+          <button className="icon-btn" aria-label="放大"
+            onClick={() => { setAutoFit(false); setScale((s) => Math.min(2, +(s + 0.1).toFixed(2))); }}>+</button>
+          <button className="icon-btn text" onClick={resetView}>适应</button>
         </div>
       </div>
 
@@ -296,7 +328,7 @@ export function FloorPlan(props: Props) {
           onClick={handleSvgClick}
           onDoubleClick={handleDoubleClick}
         >
-          <rect x="0" y="0" width="1200" height="800" fill="#fbfbfb" stroke="#dcdcdc" strokeWidth="2" />
+          <rect x="0" y="0" width="1200" height="800" fill="var(--plan-bg)" stroke="var(--plan-border)" strokeWidth="2" />
           {rooms.map((room) => {
             const active = room.id === selectedRoom;
             const pts = room.polygon.map((p) => p.join(",")).join(" ");
@@ -315,9 +347,9 @@ export function FloorPlan(props: Props) {
               >
                 <polygon
                   points={pts}
-                  fill={active ? "#eeeeee" : "#ffffff"}
-                  stroke="#d8d8d8"
-                  strokeWidth={1}
+                  fill={active ? "var(--room-active)" : "var(--room-fill)"}
+                  stroke="var(--room-stroke)"
+                  strokeWidth={active ? 1.6 : 1}
                 />
                 <text x={b.x1 + 14} y={b.y1 + 24} className="room-label">
                   {room.name}
@@ -343,7 +375,7 @@ export function FloorPlan(props: Props) {
                     y1={w[1]}
                     x2={w[2]}
                     y2={w[3]}
-                    stroke={room.id === selectedRoom ? "#111" : "#6f6f6f"}
+                    stroke={room.id === selectedRoom ? "var(--ink)" : "var(--wall)"}
                     strokeWidth={room.id === selectedRoom ? 7 : 5}
                     strokeLinecap="square"
                   />
@@ -427,8 +459,8 @@ export function FloorPlan(props: Props) {
                   width={w}
                   height={h}
                   rx={6}
-                  fill={active ? "#efefef" : "#f5f5f5"}
-                  stroke={active ? "#111" : "#555"}
+                  fill={active ? "var(--furniture-active)" : "var(--furniture-fill)"}
+                  stroke={active ? "var(--accent)" : "var(--furniture-stroke)"}
                   strokeWidth={active ? 3 : 1.5}
                 />
                 {(active || hoverFurniture === f.id) && (
@@ -462,15 +494,15 @@ export function FloorPlan(props: Props) {
                 style={{ cursor: drawing ? "crosshair" : "pointer" }}
               >
                 {searching && hit && (
-                  <circle cx={x} cy={y} r={26} fill="none" stroke="#111"
+                  <circle cx={x} cy={y} r={26} fill="none" stroke="var(--accent)"
                     strokeWidth="2" strokeDasharray="4 3" />
                 )}
                 <circle
                   cx={x}
                   cy={y}
                   r={active ? 22 : 18}
-                  fill={offline ? "#f4f4f4" : on ? "#111" : "#fff"}
-                  stroke={offline ? "#aaa" : active ? "#111" : on ? "#111" : "#777"}
+                  fill={offline ? "var(--device-offline-bg)" : on ? "var(--accent)" : "var(--card)"}
+                  stroke={offline ? "var(--offline)" : active ? "var(--accent-strong)" : on ? "var(--accent)" : "var(--line-strong)"}
                   strokeWidth={active ? 4 : 1.6}
                   strokeDasharray={offline ? "3 3" : undefined}
                 />
@@ -483,7 +515,7 @@ export function FloorPlan(props: Props) {
                 )}
                 {showLabel && (
                   <g>
-                    <rect x={x - 60} y={y - 50} width={120} height="22" rx="5" fill="#111" opacity="0.92" />
+                    <rect x={x - 60} y={y - 50} width={120} height="22" rx="5" fill="var(--tooltip-bg)" opacity="0.96" />
                     <text x={x} y={y - 34} textAnchor="middle" className="device-tip">
                       {d.name}{offline ? " · 离线" : ""}
                     </text>
