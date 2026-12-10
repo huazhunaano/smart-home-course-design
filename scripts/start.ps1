@@ -1,5 +1,6 @@
 ﻿# 一键启动：安装依赖 -> 构建前端 -> 启动 uvicorn
-# 用法：powershell -ExecutionPolicy Bypass -File scripts\start.ps1
+# 用法：powershell -ExecutionPolicy Bypass -File scripts\start.ps1 [-Port 8000]
+param([int]$Port = 8000)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Server = Join-Path $Root "server"
@@ -27,6 +28,12 @@ if (Test-Path $envFile) {
     }
 }
 
+$listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+if ($listener) {
+    $pids = ($listener | Select-Object -ExpandProperty OwningProcess -Unique) -join ", "
+    throw "端口 $Port 已被占用（PID: $pids）。可改用：powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Port 8001；或先停止占用进程。"
+}
+
 if (-not $env:SMART_HOME_PASSWORD -and -not $env:SMART_HOME_PASSWORD_HASH) {
     $local = Join-Path $Root ".local"
     if (-not (Test-Path $local)) { New-Item -ItemType Directory -Path $local | Out-Null }
@@ -40,11 +47,6 @@ if (-not $env:SMART_HOME_SECRET) {
 }
 if (-not $env:SMART_HOME_AUTH) { $env:SMART_HOME_AUTH = "on" }
 if (-not $env:SMART_HOME_SAMPLER) { $env:SMART_HOME_SAMPLER = "on" }
-
-$listener = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
-if ($listener) {
-    throw "端口 8000 已被占用，请先停止占用进程或改用：python -m uvicorn app.main:app --port 8001"
-}
 
 Write-Host "==> 安装后端依赖"
 Push-Location $Server
@@ -64,10 +66,10 @@ if (-not (Test-Path (Join-Path $Web "node_modules"))) {
 Write-Host "==> 构建前端"
 & npm run build --prefix $Web
 
-Write-Host "==> 启动后端 http://127.0.0.1:8000"
+Write-Host "==> 启动后端 http://127.0.0.1:$Port"
 Push-Location $Server
 try {
-    & $python.Source -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+    & $python.Source -m uvicorn app.main:app --host 127.0.0.1 --port $Port
 } finally {
     Pop-Location
 }
