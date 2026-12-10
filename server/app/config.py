@@ -33,7 +33,7 @@ DEFAULT_CONFIG: dict = {
     "sceneConditions": {
         "home": {"presence": "any", "timeRange": None, "seasons": list(SEASONS)},
         "away": {"presence": "nobody", "timeRange": None, "seasons": list(SEASONS)},
-        "sleep": {"presence": "any", "timeRange": ["21:00", "09:00"],
+        "sleep": {"presence": "any", "timeRange": None,
                   "seasons": list(SEASONS)},
         "night": {"presence": "any", "timeRange": ["21:00", "07:00"],
                   "seasons": list(SEASONS)},

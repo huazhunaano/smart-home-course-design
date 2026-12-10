@@ -335,14 +335,22 @@ def test_scene_condition_skips_away_when_someone_home(client):
     assert allowed["total"] > 0 and allowed["skipped"] == []
 
 
-def test_scene_time_gate_for_sleep(client):
-    blocked = client.post("/api/scenes/sleep/trigger", params={
+def test_sleep_scene_allows_any_time(client):
+    run = client.post("/api/scenes/sleep/trigger", params={
+        "presence": "nobody", "season": "summer", "at": "2026-12-08T12:00:00",
+    }).json()
+    assert run["decision"]["allowed"] is True
+    assert run["total"] > 0
+
+
+def test_scene_time_gate_for_night(client):
+    blocked = client.post("/api/scenes/night/trigger", params={
         "presence": "nobody", "season": "summer", "at": "2026-12-08T12:00:00",
     }).json()
     assert blocked["decision"]["allowed"] is False
     assert "时间" in blocked["decision"]["reason"]
 
-    allowed = client.post("/api/scenes/sleep/trigger", params={
+    allowed = client.post("/api/scenes/night/trigger", params={
         "presence": "nobody", "season": "summer", "at": "2026-12-08T23:00:00",
     }).json()
     assert allowed["decision"]["allowed"] is True
