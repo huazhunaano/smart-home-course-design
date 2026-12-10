@@ -207,13 +207,21 @@ export function DevicePanel(props: Props) {
           <h3>本房间设备</h3>
           <span className="tag">{roomDevices.length} 台</span>
         </div>
+        {roomDevices.length === 0 && (
+          <div className="empty-state">
+            <b>这个房间还没有设备</b>
+            <span>在“空间管理”中新增设备，或切换到其他房间。</span>
+          </div>
+        )}
         <div className="tile-grid">
           {roomDevices.map((d) => {
             const on = d.state?.power === true;
             const offline = d.state?.online === false;
             const canPower = d.capabilities.includes("power");
             return (
-              <div key={d.id} className={on ? "tile on" : "tile"} onClick={() => onSelect(d.id)}>
+              <div key={d.id}
+                className={`${on ? "tile on" : "tile"}${offline ? " offline" : ""}`}
+                onClick={() => onSelect(d.id)}>
                 <div className="tile-icon"><DeviceIcon type={d.type} size={20} /></div>
                 <div className="tile-name">{d.name}</div>
                 <div className="tile-state">{summary(d)}</div>

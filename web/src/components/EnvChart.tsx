@@ -45,14 +45,23 @@ export function EnvChart({ samples, roomName }: Props) {
         </span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="env-chart-svg" role="img" aria-label="温湿度趋势">
-        <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} stroke="#ddd" />
-        <line x1={PAD} y1={PAD} x2={PAD} y2={H - PAD} stroke="#ddd" />
-        <polyline points={tempLine} fill="none" stroke="#111" strokeWidth="2" />
-        <polyline points={humLine} fill="none" stroke="#999" strokeWidth="2" strokeDasharray="5 4" />
+        <defs>
+          <linearGradient id="envTempFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} stroke="var(--line-strong)" />
+        <line x1={PAD} y1={PAD} x2={PAD} y2={H - PAD} stroke="var(--line-strong)" />
+        <polygon points={`${PAD},${H - PAD} ${tempLine} ${W - PAD},${H - PAD}`}
+          fill="url(#envTempFill)" />
+        <polyline points={tempLine} fill="none" stroke="var(--accent)" strokeWidth="2.2" />
+        <polyline points={humLine} fill="none" stroke="var(--sub)" strokeWidth="1.8"
+          strokeDasharray="5 4" />
         {samples.map((s, i) => (
           <g key={`${s.ts}-${i}`}>
-            <circle cx={x(i)} cy={yTemp(s.temperature)} r="2.4" fill="#111" />
-            <circle cx={x(i)} cy={yHum(s.humidity)} r="2" fill="#999" />
+            <circle cx={x(i)} cy={yTemp(s.temperature)} r="2.4" fill="var(--accent)" />
+            <circle cx={x(i)} cy={yHum(s.humidity)} r="2" fill="var(--sub)" />
           </g>
         ))}
         <text x={PAD + 4} y={PAD - 6} className="env-chart-label">

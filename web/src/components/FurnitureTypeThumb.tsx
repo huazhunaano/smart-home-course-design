@@ -2,8 +2,8 @@ type Props = { typeId: string; size?: number; className?: string };
 
 /** 家具类型示意图：俯视简图，新增类型使用通用矩形。 */
 export function FurnitureTypeThumb({ typeId, size = 28, className }: Props) {
-  const common = { fill: "#f7f7f7", stroke: "#555", strokeWidth: 1.4 };
-  const lines = { stroke: "#777", strokeWidth: 1 };
+  const common = { fill: "var(--thumb-fill)", stroke: "var(--thumb-stroke)", strokeWidth: 1.4 };
+  const lines = { stroke: "var(--thumb-line)", strokeWidth: 1 };
 
   return (
     <svg
@@ -16,7 +16,7 @@ export function FurnitureTypeThumb({ typeId, size = 28, className }: Props) {
       {typeId === "sofa" && (
         <>
           <rect x="6" y="12" width="52" height="24" rx="4" {...common} />
-          <rect x="6" y="12" width="52" height="8" rx="4" fill="#ececec" stroke="#555" strokeWidth="1.2" />
+          <rect x="6" y="12" width="52" height="8" rx="4" fill="var(--thumb-soft)" stroke="var(--thumb-stroke)" strokeWidth="1.2" />
           <line x1="24" y1="20" x2="24" y2="36" {...lines} />
           <line x1="40" y1="20" x2="40" y2="36" {...lines} />
         </>
@@ -24,15 +24,15 @@ export function FurnitureTypeThumb({ typeId, size = 28, className }: Props) {
       {typeId === "bed_double" && (
         <>
           <rect x="6" y="6" width="52" height="32" rx="3" {...common} />
-          <rect x="10" y="9" width="18" height="10" rx="2" fill="#fff" stroke="#777" />
-          <rect x="36" y="9" width="18" height="10" rx="2" fill="#fff" stroke="#777" />
+          <rect x="10" y="9" width="18" height="10" rx="2" fill="var(--card)" stroke="var(--thumb-line)" />
+          <rect x="36" y="9" width="18" height="10" rx="2" fill="var(--card)" stroke="var(--thumb-line)" />
           <line x1="6" y1="24" x2="58" y2="24" {...lines} />
         </>
       )}
       {typeId === "bed_single" && (
         <>
           <rect x="14" y="6" width="36" height="32" rx="3" {...common} />
-          <rect x="18" y="9" width="28" height="10" rx="2" fill="#fff" stroke="#777" />
+          <rect x="18" y="9" width="28" height="10" rx="2" fill="var(--card)" stroke="var(--thumb-line)" />
           <line x1="14" y1="24" x2="50" y2="24" {...lines} />
         </>
       )}
@@ -40,30 +40,30 @@ export function FurnitureTypeThumb({ typeId, size = 28, className }: Props) {
         <>
           <rect x="10" y="6" width="44" height="32" rx="2" {...common} />
           <line x1="32" y1="6" x2="32" y2="38" {...lines} />
-          <circle cx="28" cy="22" r="1.2" fill="#555" />
-          <circle cx="36" cy="22" r="1.2" fill="#555" />
+          <circle cx="28" cy="22" r="1.2" fill="var(--thumb-stroke)" />
+          <circle cx="36" cy="22" r="1.2" fill="var(--thumb-stroke)" />
         </>
       )}
       {typeId === "dining_table" && (
         <>
           <rect x="14" y="12" width="36" height="20" rx="2" {...common} />
-          <circle cx="10" cy="15" r="3" fill="#fff" stroke="#777" />
-          <circle cx="10" cy="29" r="3" fill="#fff" stroke="#777" />
-          <circle cx="54" cy="15" r="3" fill="#fff" stroke="#777" />
-          <circle cx="54" cy="29" r="3" fill="#fff" stroke="#777" />
+          <circle cx="10" cy="15" r="3" fill="var(--card)" stroke="var(--thumb-line)" />
+          <circle cx="10" cy="29" r="3" fill="var(--card)" stroke="var(--thumb-line)" />
+          <circle cx="54" cy="15" r="3" fill="var(--card)" stroke="var(--thumb-line)" />
+          <circle cx="54" cy="29" r="3" fill="var(--card)" stroke="var(--thumb-line)" />
         </>
       )}
       {typeId === "tv_cabinet" && (
         <>
           <rect x="5" y="20" width="54" height="12" rx="2" {...common} />
-          <rect x="18" y="6" width="28" height="11" rx="1" fill="#fff" stroke="#777" />
+          <rect x="18" y="6" width="28" height="11" rx="1" fill="var(--card)" stroke="var(--thumb-line)" />
           <line x1="32" y1="17" x2="32" y2="20" {...lines} />
         </>
       )}
       {typeId === "desk" && (
         <>
           <rect x="6" y="14" width="52" height="14" rx="2" {...common} />
-          <circle cx="32" cy="35" r="5" fill="#fff" stroke="#777" />
+          <circle cx="32" cy="35" r="5" fill="var(--card)" stroke="var(--thumb-line)" />
         </>
       )}
       {typeId === "nightstand" && (
@@ -71,8 +71,8 @@ export function FurnitureTypeThumb({ typeId, size = 28, className }: Props) {
           <rect x="18" y="8" width="28" height="28" rx="2" {...common} />
           <line x1="18" y1="18" x2="46" y2="18" {...lines} />
           <line x1="18" y1="26" x2="46" y2="26" {...lines} />
-          <circle cx="32" cy="13" r="1.2" fill="#555" />
-          <circle cx="32" cy="22" r="1.2" fill="#555" />
+          <circle cx="32" cy="13" r="1.2" fill="var(--thumb-stroke)" />
+          <circle cx="32" cy="22" r="1.2" fill="var(--thumb-stroke)" />
         </>
       )}
       {!["sofa", "bed_double", "bed_single", "wardrobe", "dining_table", "tv_cabinet", "desk", "nightstand"].includes(typeId) && (

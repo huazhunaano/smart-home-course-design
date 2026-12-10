@@ -41,6 +41,7 @@ Thumbs.db
 *.log
 .screenshots/
 .local/
+.playwright-cli/
 
 # 课程资料（非本组交付物）
 2026智能家居系统-课程设计指导书-学生用.docx
