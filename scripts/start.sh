@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SERVER="$ROOT/server"
 WEB="$ROOT/web"
+PORT="${PORT:-8000}"
 
 echo "==> 检查运行环境"
 PYTHON="$(command -v python3 || command -v python || true)"
@@ -36,11 +37,11 @@ fi
 export SMART_HOME_AUTH="${SMART_HOME_AUTH:-on}"
 export SMART_HOME_SAMPLER="${SMART_HOME_SAMPLER:-on}"
 
-if "$PYTHON" - <<'PY'
+if "$PYTHON" - "$PORT" <<'PY'
 import socket, sys
 s = socket.socket()
 try:
-    s.bind(("127.0.0.1", 8000))
+    s.bind(("127.0.0.1", int(sys.argv[1])))
 except OSError:
     sys.exit(1)
 finally:
@@ -49,7 +50,7 @@ PY
 then
   :
 else
-  echo "端口 8000 已被占用，请先停止占用进程或改用 --port 8001"
+  echo "端口 $PORT 已被占用，请先停止占用进程或改用 PORT=8001 bash scripts/start.sh"
   exit 1
 fi
 
@@ -66,6 +67,6 @@ fi
 echo "==> 构建前端"
 npm run build --prefix "$WEB"
 
-echo "==> 启动后端 http://127.0.0.1:8000"
+echo "==> 启动后端 http://127.0.0.1:$PORT"
 cd "$SERVER"
-exec "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+exec "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT"
