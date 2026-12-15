@@ -5,18 +5,20 @@ import type { Device, Furniture, FurnitureType, Room } from "../types";
 import { centroid, devicePositions } from "../layout";
 
 const CM = 0.01; // 平面图单位 cm → 3D 米
-const WALL_H = 1.4; // 矮墙，保证任何角度都能看到室内
-const WALL_T = 0.12;
+const WALL_H = 1.2;
+const WALL_T = 0.1;
 
-// 家具台面高度（米），按类型估算
+// 温湿度、人体、光照、烟感只提供数据，不做 3D 实体
+const SENSOR_TYPES = new Set(["thsensor", "presence", "lux", "smoke"]);
+
 const FURNITURE_H: Record<string, number> = {
-  sofa: 0.8,
-  bed_double: 0.5,
-  bed_single: 0.5,
-  wardrobe: 2.0,
-  dining_table: 0.75,
-  tv_cabinet: 0.5,
-  desk: 0.75,
+  sofa: 0.75,
+  bed_double: 0.45,
+  bed_single: 0.45,
+  wardrobe: 1.9,
+  dining_table: 0.72,
+  tv_cabinet: 0.45,
+  desk: 0.72,
   nightstand: 0.5,
 };
 
@@ -46,16 +48,33 @@ const STATE_CN: Record<string, string> = {
 };
 
 type Props = {
-  room: Room;
-  device: Device;
+  rooms: Room[];
   devices: Device[];
   furniture: Furniture[];
   types: FurnitureType[];
+  selectedRoom: string | null;
+  selectedDevice: string | null;
+  onSelectRoom: (id: string) => void;
+  onSelectDevice: (id: string) => void;
   onExit: () => void;
+};
+
+type RoomVisual = {
+  mat: THREE.MeshStandardMaterial;
+  outlineMat: THREE.LineBasicMaterial;
+};
+
+type Marker = {
+  ball: THREE.Mesh;
+  pole: THREE.Mesh;
+  ring: THREE.Mesh;
+  halo: THREE.Mesh;
+  roomId: string;
 };
 
 const wx = (cm: number) => cm * CM;
 const wz = (cm: number) => -cm * CM;
+const canRender = (d: Device) => d.capabilities.length > 0 && !SENSOR_TYPES.has(d.type);
 
 function stateSummary(d: Device) {
   const rows: { k: string; v: string }[] = [];
@@ -78,18 +97,37 @@ function cssColor(name: string, fallback: number): number {
   return fallback;
 }
 
-export function Scene3D(props: Props) {
-  const { room, device, devices, furniture, types, onExit } = props;
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const resetRef = useRef<() => void>(() => {});
-  const markers = useRef(new Map<string, { ball: THREE.Mesh; ring: THREE.Mesh }>());
+type Label = {
+  el: HTMLDivElement;
+  pos: THREE.Vector3;
+  roomId: string;
+  w: number;
+  h: number;
+  area: number;
+};
 
-  const positions = devicePositions([room], devices, furniture, types);
-  const focus = positions.get(device.id) ?? centroid(room.polygon);
+export function Scene3D(props: Props) {
+  const { rooms, devices, furniture, types, selectedRoom, selectedDevice, onExit } = props;
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const labelsHostRef = useRef<HTMLDivElement | null>(null);
+  const resetRef = useRef<() => void>(() => {});
+  const markers = useRef(new Map<string, Marker>());
+  const roomVisuals = useRef(new Map<string, RoomVisual>());
+  const labels = useRef<Label[]>([]);
+  const callbacks = useRef({ onSelectRoom: props.onSelectRoom, onSelectDevice: props.onSelectDevice });
+  callbacks.current = { onSelectRoom: props.onSelectRoom, onSelectDevice: props.onSelectDevice };
+
+  const roomSig = rooms.map((r) =>
+    `${r.id}:${r.name}:${r.polygon.map((p) => p.join(",")).join(";")}:` +
+    `${(r.walls ?? []).map((w) => w.join(",")).join(";")}`).join("|");
+  const deviceSig = devices.map((d) => `${d.id}:${d.roomId}:${d.type}`).join("|");
+  const furnitureSig = furniture.map((f) =>
+    `${f.id}:${f.roomId}:${f.typeId}:${f.x}:${f.y}:${f.rotation}:${f.deviceId ?? ""}`).join("|");
+  const typeSig = types.map((t) => `${t.id}:${t.w}:${t.h}`).join("|");
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
+    if (!host || rooms.length === 0) return;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(cssColor("--scene-bg", 0xf6f6f6));
@@ -106,41 +144,49 @@ export function Scene3D(props: Props) {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     host.appendChild(renderer.domElement);
 
-    const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 200);
-    const target = new THREE.Vector3(wx(focus[0]), 0.9, wz(focus[1]));
+    const points = rooms.flatMap((r) => r.polygon);
+    const xs = points.map((p) => wx(p[0]));
+    const zs = points.map((p) => wz(p[1]));
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minZ = Math.min(...zs);
+    const maxZ = Math.max(...zs);
+    const centerX = (minX + maxX) / 2;
+    const centerZ = (minZ + maxZ) / 2;
+    const span = Math.max(maxX - minX, maxZ - minZ, 4);
 
-    // 按房间尺寸取景：能看到设备附近的家具与墙体，而不是只看到一个球
-    const xs = room.polygon.map((p) => wx(p[0]));
-    const zs = room.polygon.map((p) => wz(p[1]));
-    const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs));
-    const dist = Math.min(11, Math.max(3.4, span * 1.3));
-    const home = target.clone().add(new THREE.Vector3(0.75, 0.9, 0.75).normalize().multiplyScalar(dist));
-    home.y = Math.max(home.y, 1.6);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 300);
+    const target = new THREE.Vector3(centerX, 0.45, centerZ);
+    const dist = span * 1.08 + 1.2;
+    const home = target.clone().add(
+      new THREE.Vector3(0.78, 1.05, 0.92).normalize().multiplyScalar(dist));
+    home.y = Math.max(home.y, span * 0.5);
     camera.position.copy(home);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(target);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 1.2;
-    controls.maxDistance = Math.max(8, dist * 2.5);
-    controls.maxPolarAngle = Math.PI / 2.08;
+    controls.minDistance = 2.2;
+    controls.maxDistance = dist * 2;
+    controls.maxPolarAngle = Math.PI / 2.12;
     controls.update();
 
     scene.add(new THREE.HemisphereLight(
-      cssColor("--scene-light", 0xffffff), cssColor("--scene-ground-light", 0xe0e0e0), 1.5));
-    const sun = new THREE.DirectionalLight(cssColor("--scene-sun", 0xffffff), 1.8);
-    sun.position.set(6, 11, 5);
+      cssColor("--scene-light", 0xffffff), cssColor("--scene-ground-light", 0xe0e0e0), 1.45));
+    const sun = new THREE.DirectionalLight(cssColor("--scene-sun", 0xffffff), 1.7);
+    sun.position.set(centerX + span * 0.7, span * 1.1, centerZ + span * 0.6);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -10;
-    sun.shadow.camera.right = 10;
-    sun.shadow.camera.top = 10;
-    sun.shadow.camera.bottom = -10;
+    sun.shadow.camera.left = -span;
+    sun.shadow.camera.right = span;
+    sun.shadow.camera.top = span;
+    sun.shadow.camera.bottom = -span;
     sun.shadow.bias = -0.0006;
     scene.add(sun);
 
-    const disposables: (THREE.BufferGeometry | THREE.Material)[] = [];
+    const disposables: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] = [];
+    const pickables: THREE.Object3D[] = [];
     const box = (w: number, h: number, d: number, color: number, outline = true) => {
       const geo = new THREE.BoxGeometry(w, h, d);
       const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0.02 });
@@ -150,138 +196,211 @@ export function Scene3D(props: Props) {
       mesh.receiveShadow = true;
       if (outline) {
         const eg = new THREE.EdgesGeometry(geo);
-        const em = new THREE.LineBasicMaterial({ color: cssColor("--scene-line", 0x2b2b2b),
-          transparent: true, opacity: 0.8 });
+        const em = new THREE.LineBasicMaterial({
+          color: cssColor("--scene-line", 0x2b2b2b), transparent: true, opacity: 0.7,
+        });
         disposables.push(eg, em);
         mesh.add(new THREE.LineSegments(eg, em));
       }
       return mesh;
     };
 
-    // 地面与房间地板
-    const groundGeo = new THREE.PlaneGeometry(60, 60);
+    // 沙盘底板与网格
+    const groundGeo = new THREE.PlaneGeometry(span * 3, span * 3);
     const groundMat = new THREE.MeshStandardMaterial({
-      color: cssColor("--scene-ground", 0xededed), roughness: 1 });
+      color: cssColor("--scene-ground", 0xededed), roughness: 1,
+    });
     disposables.push(groundGeo, groundMat);
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.012;
+    ground.position.set(centerX, -0.02, centerZ);
     ground.receiveShadow = true;
     scene.add(ground);
 
-    const pts = room.polygon.map((p) => new THREE.Vector2(wx(p[0]), p[1] * CM));
-    const shape = new THREE.Shape(pts);
-    const floorGeo = new THREE.ShapeGeometry(shape);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: cssColor("--scene-floor", 0xffffff), roughness: 0.95, side: THREE.DoubleSide });
-    disposables.push(floorGeo, floorMat);
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    scene.add(floor);
+    const grid = new THREE.GridHelper(span * 2, 28,
+      cssColor("--scene-line", 0x999999), cssColor("--scene-line", 0x999999));
+    (grid.material as THREE.Material).transparent = true;
+    (grid.material as THREE.Material).opacity = 0.12;
+    grid.position.set(centerX, -0.012, centerZ);
+    scene.add(grid);
+    disposables.push(grid.geometry, grid.material as THREE.Material);
 
-    // 房间轮廓线，强化“平面图 → 3D”的对应关系
-    const outlineGeo = new THREE.BufferGeometry().setFromPoints([
-      ...room.polygon.map((p) => new THREE.Vector3(wx(p[0]), 0.004, wz(p[1]))),
-      new THREE.Vector3(wx(room.polygon[0][0]), 0.004, wz(room.polygon[0][1])),
-    ]);
-    const outlineMat = new THREE.LineBasicMaterial({
-      color: cssColor("--scene-outline", 0x333333), transparent: true, opacity: 0.5 });
-    disposables.push(outlineGeo, outlineMat);
-    scene.add(new THREE.Line(outlineGeo, outlineMat));
+    // 所有房间地板、轮廓与房间标签
+    const accent = cssColor("--accent", 0xb4712f);
+    const accentSoft = cssColor("--accent-soft", 0xf1e2cf);
+    const floorColor = cssColor("--scene-floor", 0xffffff);
+    const outlineColor = cssColor("--scene-outline", 0x333333);
+    roomVisuals.current.clear();
+    if (labelsHostRef.current) labelsHostRef.current.innerHTML = "";
+    labels.current = [];
+    for (const room of rooms) {
+      const shape = new THREE.Shape(
+        room.polygon.map((p) => new THREE.Vector2(wx(p[0]), p[1] * CM)));
+      const floorGeo = new THREE.ShapeGeometry(shape);
+      const floorMat = new THREE.MeshStandardMaterial({
+        color: room.id === selectedRoom ? accentSoft : floorColor,
+        roughness: 0.95, side: THREE.DoubleSide,
+      });
+      disposables.push(floorGeo, floorMat);
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.y = 0.003;
+      floor.receiveShadow = true;
+      floor.userData.roomId = room.id;
+      scene.add(floor);
+      pickables.push(floor);
 
-    // 墙体：优先使用房间墙段（可在空间管理中调整），缺省沿多边形每条边拉出矮墙
-    const wallSegs: number[][] =
-      room.walls && room.walls.length
+      const outlineGeo = new THREE.BufferGeometry().setFromPoints([
+        ...room.polygon.map((p) => new THREE.Vector3(wx(p[0]), 0.012, wz(p[1]))),
+        new THREE.Vector3(wx(room.polygon[0][0]), 0.012, wz(room.polygon[0][1])),
+      ]);
+      const outlineMat = new THREE.LineBasicMaterial({
+        color: room.id === selectedRoom ? accent : outlineColor,
+        transparent: true, opacity: room.id === selectedRoom ? 0.85 : 0.32,
+      });
+      disposables.push(outlineGeo, outlineMat);
+      scene.add(new THREE.Line(outlineGeo, outlineMat));
+      roomVisuals.current.set(room.id, { mat: floorMat, outlineMat });
+
+      const [cx, cy] = centroid(room.polygon);
+      const area = Math.abs(room.polygon.reduce((sum, p, i) => {
+        const q = room.polygon[(i + 1) % room.polygon.length];
+        return sum + p[0] * q[1] - q[0] * p[1];
+      }, 0)) / 2;
+      const el = document.createElement("div");
+      el.className = room.id === selectedRoom ? "scene3d-label active" : "scene3d-label";
+      el.textContent = room.name;
+      el.dataset.roomId = room.id;
+      labelsHostRef.current?.appendChild(el);
+      labels.current.push({
+        el, pos: new THREE.Vector3(wx(cx), 0.5, wz(cy)), roomId: room.id,
+        w: el.offsetWidth || 58, h: el.offsetHeight || 20, area,
+      });
+    }
+
+    // 墙体：相邻房间的共享墙去重，避免双层墙面闪烁
+    const seenWalls = new Set<string>();
+    for (const room of rooms) {
+      const segs: number[][] = room.walls && room.walls.length
         ? room.walls
         : room.polygon.map((p, i) => {
             const q = room.polygon[(i + 1) % room.polygon.length];
             return [p[0], p[1], q[0], q[1]];
           });
-    for (const [axCm, azCm, bxCm, bzCm] of wallSegs) {
-      const ax = wx(axCm), az = wz(azCm);
-      const bx = wx(bxCm), bz = wz(bzCm);
-      const len = Math.hypot(bx - ax, bz - az);
-      if (len < 0.01) continue;
-      const wall = box(len, WALL_H, WALL_T, cssColor("--scene-wall", 0xdedede));
-      wall.position.set((ax + bx) / 2, WALL_H / 2, (az + bz) / 2);
-      wall.rotation.y = Math.atan2(-(bz - az), bx - ax);
-      scene.add(wall);
+      for (const [axCm, azCm, bxCm, bzCm] of segs) {
+        const a = `${axCm.toFixed(1)},${azCm.toFixed(1)}`;
+        const b = `${bxCm.toFixed(1)},${bzCm.toFixed(1)}`;
+        const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+        if (seenWalls.has(key)) continue;
+        seenWalls.add(key);
+        const ax = wx(axCm), az = wz(azCm);
+        const bx = wx(bxCm), bz = wz(bzCm);
+        const len = Math.hypot(bx - ax, bz - az);
+        if (len < 0.01) continue;
+        const wall = box(len, WALL_H, WALL_T, cssColor("--scene-wall", 0xdedede));
+        wall.position.set((ax + bx) / 2, WALL_H / 2, (az + bz) / 2);
+        wall.rotation.y = Math.atan2(-(bz - az), bx - ax);
+        scene.add(wall);
+      }
     }
 
-    // 家具
+    // 全屋家具
     const typeMap = new Map(types.map((t) => [t.id, t]));
-    for (const f of furniture.filter((x) => x.roomId === room.id)) {
+    for (const f of furniture) {
       const t = typeMap.get(f.typeId);
       const w = (t?.w ?? 80) * CM;
       const d = (t?.h ?? 60) * CM;
-      const h = FURNITURE_H[f.typeId] ?? 0.7;
+      const h = FURNITURE_H[f.typeId] ?? 0.65;
       const mesh = box(w, h, d, cssColor("--scene-furniture", 0xebebeb));
       mesh.position.set(wx(f.x) + w / 2, h / 2, wz(f.y) - d / 2);
       mesh.rotation.y = (-f.rotation * Math.PI) / 180;
       scene.add(mesh);
     }
 
-    // 设备标记：当前设备用高立杆突出，其余设备用矮标记，避免“杆子森林”遮挡家具
+    // 设备标记：只渲染可控设备；传感器不进入 3D
     markers.current.clear();
-    const poleGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.72, 12);
-    const poleTallGeo = new THREE.CylinderGeometry(0.03, 0.03, 1.5, 16);
+    const positions = devicePositions(rooms, devices, furniture, types);
+    const poleGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.55, 10);
+    const ballGeo = new THREE.SphereGeometry(1, 18, 12);
+    const ringGeo = new THREE.RingGeometry(0.12, 0.16, 28);
+    const haloGeo = new THREE.RingGeometry(0.22, 0.28, 40);
+    const hitGeo = new THREE.SphereGeometry(1, 10, 8);
     const poleMat = new THREE.MeshStandardMaterial({
-      color: cssColor("--scene-pole", 0xa8a8a8), roughness: 0.8 });
-    const poleTallMat = new THREE.MeshStandardMaterial({
-      color: cssColor("--scene-pole-active", 0x333333), roughness: 0.6 });
-    disposables.push(poleGeo, poleTallGeo, poleMat, poleTallMat);
-    const ballGeo = new THREE.SphereGeometry(1, 24, 16);
-    disposables.push(ballGeo);
+      color: cssColor("--scene-pole", 0xa8a8a8), roughness: 0.8,
+    });
+    const poleActiveMat = new THREE.MeshStandardMaterial({
+      color: cssColor("--scene-pole-active", 0x333333), roughness: 0.6,
+    });
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: accent, side: THREE.DoubleSide, transparent: true, opacity: 0.65,
+    });
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: accent, side: THREE.DoubleSide, transparent: true, opacity: 0.55,
+    });
+    const hitMat = new THREE.MeshBasicMaterial({
+      transparent: true, opacity: 0, depthWrite: false, colorWrite: false,
+    });
+    disposables.push(poleGeo, ballGeo, ringGeo, haloGeo, hitGeo,
+      poleMat, poleActiveMat, ringMat, haloMat, hitMat);
 
-    let pulseRing: THREE.Mesh | null = null;
-    for (const d of devices.filter((x) => x.roomId === room.id)) {
+    for (const d of devices.filter(canRender)) {
+      const room = rooms.find((r) => r.id === d.roomId);
+      if (!room) continue;
       const [cx, cy] = positions.get(d.id) ?? centroid(room.polygon);
       const x = wx(cx);
       const z = wz(cy);
-      const on = d.state?.power === true;
-      const active = d.id === device.id;
+      const active = d.id === selectedDevice;
+      const offline = d.state?.online === false;
+      const on = d.state?.power === true
+        || (d.type === "curtain" && Number(d.state?.position ?? 0) > 0);
+      const color = offline
+        ? cssColor("--offline", 0x999999)
+        : on ? accent : cssColor("--scene-device-off", 0xdcdcdc);
 
-      const pole = new THREE.Mesh(active ? poleTallGeo : poleGeo, active ? poleTallMat : poleMat);
-      pole.position.set(x, active ? 0.75 : 0.36, z);
+      const pole = new THREE.Mesh(poleGeo, active ? poleActiveMat : poleMat);
+      pole.position.set(x, active ? 0.47 : 0.275, z);
+      pole.scale.y = active ? 1.7 : 1;
       pole.castShadow = true;
       scene.add(pole);
 
-      const mat = new THREE.MeshStandardMaterial({
-        color: on ? cssColor("--scene-device-on", 0x111111)
-                  : cssColor("--scene-device-off", 0xdcdcdc), roughness: 0.4 });
-      disposables.push(mat);
-      const ball = new THREE.Mesh(ballGeo, mat);
-      ball.scale.setScalar(active ? 0.18 : 0.1);
-      ball.position.set(x, active ? 1.58 : 0.78, z);
+      const ballMat = new THREE.MeshStandardMaterial({
+        color, roughness: 0.35, metalness: 0.05,
+        emissive: on && !offline ? accent : 0x000000,
+        emissiveIntensity: on && !offline ? 0.35 : 0,
+      });
+      disposables.push(ballMat);
+      const ball = new THREE.Mesh(ballGeo, ballMat);
+      ball.scale.setScalar(active ? 0.15 : 0.085);
+      ball.position.set(x, active ? 0.95 : 0.58, z);
       ball.castShadow = true;
       scene.add(ball);
 
-      const ringGeo = new THREE.RingGeometry(0.16, 0.21, 36);
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: cssColor("--scene-ring", 0x777777), side: THREE.DoubleSide,
-        transparent: true, opacity: 0.7 });
-      disposables.push(ringGeo, ringMat);
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(x, 0.006, z);
-      ring.visible = on;
+      ring.position.set(x, 0.008, z);
+      ring.visible = on && !offline;
       scene.add(ring);
 
-      if (active) {
-        const haloGeo = new THREE.RingGeometry(0.4, 0.48, 48);
-        const haloMat = new THREE.MeshBasicMaterial({
-          color: cssColor("--scene-halo", 0x111111), side: THREE.DoubleSide,
-          transparent: true, opacity: 0.55 });
-        disposables.push(haloGeo, haloMat);
-        const halo = new THREE.Mesh(haloGeo, haloMat);
-        halo.rotation.x = -Math.PI / 2;
-        halo.position.set(x, 0.008, z);
-        scene.add(halo);
-        pulseRing = halo;
-      }
+      const halo = new THREE.Mesh(haloGeo, haloMat);
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.set(x, 0.011, z);
+      halo.visible = active;
+      scene.add(halo);
 
-      markers.current.set(d.id, { ball, ring });
+      const hit = new THREE.Mesh(hitGeo, hitMat);
+      hit.scale.setScalar(0.24);
+      hit.position.set(x, 0.58, z);
+      hit.userData.deviceId = d.id;
+      scene.add(hit);
+      pickables.push(hit);
+
+      markers.current.set(d.id, { ball, pole, ring, halo, roomId: d.roomId });
+    }
+
+    const selectedMarkerRoom = selectedDevice
+      ? markers.current.get(selectedDevice)?.roomId ?? null : null;
+    for (const label of labels.current) {
+      label.el.style.opacity = selectedMarkerRoom === label.roomId ? "0" : "";
     }
 
     const resize = () => {
@@ -301,13 +420,79 @@ export function Scene3D(props: Props) {
       controls.update();
     };
 
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    const pick = (ev: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      return raycaster.intersectObjects(pickables, false);
+    };
+    let downX = 0;
+    let downY = 0;
+    const onDown = (ev: PointerEvent) => { downX = ev.clientX; downY = ev.clientY; };
+    const onUp = (ev: PointerEvent) => {
+      if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 6) return;
+      const hit = pick(ev)[0]?.object;
+      if (!hit) return;
+      if (hit.userData.deviceId) {
+        callbacks.current.onSelectDevice(String(hit.userData.deviceId));
+        return;
+      }
+      if (hit.userData.roomId) callbacks.current.onSelectRoom(String(hit.userData.roomId));
+    };
+    const onMove = (ev: PointerEvent) => {
+      renderer.domElement.style.cursor = pick(ev).length ? "pointer" : "grab";
+    };
+    renderer.domElement.style.cursor = "grab";
+    renderer.domElement.addEventListener("pointerdown", onDown);
+    renderer.domElement.addEventListener("pointerup", onUp);
+    renderer.domElement.addEventListener("pointermove", onMove);
+
+    const updateLabels = () => {
+      const width = host.clientWidth || 1;
+      const height = host.clientHeight || 1;
+      const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
+      const sorted = [...labels.current].sort((a, b) => b.area - a.area);
+      for (const label of sorted) {
+        const v = label.pos.clone().project(camera);
+        if (v.z > 1 || label.el.style.opacity === "0") {
+          label.el.style.display = "none";
+          continue;
+        }
+        const x = (v.x * 0.5 + 0.5) * width;
+        const baseY = (-v.y * 0.5 + 0.5) * height;
+        const w = label.w;
+        const h = label.h;
+        let y = baseY;
+        for (let k = 0; k < 6; k++) {
+          const x1 = x - w / 2 - 2;
+          const x2 = x + w / 2 + 2;
+          const y1 = y - h / 2 - 2;
+          const y2 = y + h / 2 + 2;
+          const hit = placed.some((r) => x1 < r.x2 && x2 > r.x1 && y1 < r.y2 && y2 > r.y1);
+          if (!hit) {
+            placed.push({ x1, y1, x2, y2 });
+            break;
+          }
+          y = baseY - (k + 1) * (h + 4);
+        }
+        label.el.style.display = "block";
+        label.el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px)`;
+      }
+    };
+
     const clock = new THREE.Clock();
     let raf = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
-      if (pulseRing) pulseRing.scale.setScalar(1 + Math.sin(t * 2.4) * 0.08);
+      for (const m of markers.current.values()) {
+        if (m.halo.visible) m.halo.scale.setScalar(1 + Math.sin(t * 2.4) * 0.08);
+      }
       controls.update();
+      updateLabels();
       renderer.render(scene, camera);
     };
     animate();
@@ -316,47 +501,114 @@ export function Scene3D(props: Props) {
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();
+      renderer.domElement.removeEventListener("pointerdown", onDown);
+      renderer.domElement.removeEventListener("pointerup", onUp);
+      renderer.domElement.removeEventListener("pointermove", onMove);
       for (const item of disposables) item.dispose();
       renderer.dispose();
       if (renderer.domElement.parentElement === host) host.removeChild(renderer.domElement);
       markers.current.clear();
+      roomVisuals.current.clear();
+      labels.current = [];
+      if (labelsHostRef.current) labelsHostRef.current.innerHTML = "";
     };
-    // 仅在切换设备/房间时重建场景；设备状态变化由下方 effect 更新
+    // 仅在房间/家具/设备身份变化时重建；状态与选中由下方 effect 更新
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [room.id, device.id]);
+  }, [roomSig, deviceSig, furnitureSig, typeSig]);
 
-  // 设备开关变化时只更新标记颜色，不重建场景
+  // 选中房间/设备时只更新颜色与标记，不重建相机
   useEffect(() => {
+    const accent = cssColor("--accent", 0xb4712f);
+    const accentSoft = cssColor("--accent-soft", 0xf1e2cf);
+    const floorColor = cssColor("--scene-floor", 0xffffff);
+    const outlineColor = cssColor("--scene-outline", 0x333333);
+    for (const [id, visual] of roomVisuals.current) {
+      const active = id === selectedRoom;
+      visual.mat.color.set(active ? accentSoft : floorColor);
+      visual.mat.emissive.set(active ? accentSoft : 0x000000);
+      visual.mat.emissiveIntensity = active ? 0.18 : 0;
+      visual.outlineMat.color.set(active ? accent : outlineColor);
+      visual.outlineMat.opacity = active ? 0.85 : 0.32;
+    }
+    const selectedMarkerRoom = selectedDevice
+      ? markers.current.get(selectedDevice)?.roomId ?? null : null;
+    for (const label of labels.current) {
+      label.el.classList.toggle("active", label.roomId === selectedRoom);
+      // 选中设备时隐藏同房间标签，避免标签盖住高亮标记
+      label.el.style.opacity = selectedMarkerRoom === label.roomId ? "0" : "";
+    }
+    for (const [id, marker] of markers.current) {
+      const active = id === selectedDevice;
+      marker.ball.scale.setScalar(active ? 0.15 : 0.085);
+      marker.ball.position.y = active ? 0.95 : 0.58;
+      marker.pole.scale.y = active ? 1.7 : 1;
+      marker.pole.position.y = active ? 0.47 : 0.275;
+      marker.halo.visible = active;
+    }
+  }, [selectedRoom, selectedDevice]);
+
+  // 设备开关/离线变化时更新标记颜色
+  useEffect(() => {
+    const accent = cssColor("--accent", 0xb4712f);
+    const offColor = cssColor("--scene-device-off", 0xdcdcdc);
+    const offlineColor = cssColor("--offline", 0x999999);
     for (const d of devices) {
-      const m = markers.current.get(d.id);
-      if (!m) continue;
-      const on = d.state?.power === true;
-      (m.ball.material as THREE.MeshStandardMaterial).color.set(
-        on ? cssColor("--scene-device-on", 0x111111) : cssColor("--scene-device-off", 0xdcdcdc));
-      m.ring.visible = on;
+      const marker = markers.current.get(d.id);
+      if (!marker) continue;
+      const offline = d.state?.online === false;
+      const on = d.state?.power === true
+        || (d.type === "curtain" && Number(d.state?.position ?? 0) > 0);
+      const material = marker.ball.material as THREE.MeshStandardMaterial;
+      material.color.set(offline ? offlineColor : on ? accent : offColor);
+      material.emissive.set(on && !offline ? accent : 0x000000);
+      material.emissiveIntensity = on && !offline ? 0.35 : 0;
+      marker.ring.visible = on && !offline;
     }
   }, [devices]);
 
-  const summary = stateSummary(device);
-  const on = device.state?.power === true;
+  const selectedRoomData = rooms.find((r) => r.id === selectedRoom) ?? null;
+  const selectedDeviceData = devices.find((d) => d.id === selectedDevice) ?? null;
+  const summary = selectedDeviceData ? stateSummary(selectedDeviceData) : [];
+  const renderable = devices.filter(canRender).length;
+  const houseOn = devices.filter((d) => d.state?.power).length;
+  const on = selectedDeviceData?.state?.power === true;
+  const sensorSelected = !!selectedDeviceData && !canRender(selectedDeviceData);
 
   return (
     <div className="scene3d">
       <div className="scene3d-host" ref={hostRef} />
+      <div className="scene3d-labels" ref={labelsHostRef} />
       <div className="scene3d-hud">
         <div className="scene3d-title">
-          <b>{device.name}</b>
-          <span className={on ? "scene3d-state on" : "scene3d-state"}>{on ? "已开启" : "已关闭"}</span>
+          <b>{selectedDeviceData?.name ?? "全屋 3D 沙盘"}</b>
+          <span className={on && !sensorSelected ? "scene3d-state on" : "scene3d-state"}>
+            {sensorSelected ? "仅数据" : selectedDeviceData ? (on ? "已开启" : "已关闭") : "可交互"}
+          </span>
         </div>
-        <p className="scene3d-room">{room.name} · 3D 局部视图</p>
-        {summary.length > 0 && (
+        <p className="scene3d-room">
+          {selectedDeviceData
+            ? `${rooms.find((r) => r.id === selectedDeviceData.roomId)?.name ?? ""} · 点击其他房间或设备切换`
+            : `${selectedRoomData?.name ?? "全屋"} · ${rooms.length} 个空间 · ${renderable} 台可控设备`}
+        </p>
+        {selectedDeviceData ? (
+          sensorSelected ? (
+            <p className="scene3d-tip">该设备只提供数据，不生成 3D 实体；可在右侧面板查看数值。</p>
+          ) : summary.length > 0 && (
+            <div className="scene3d-kv">
+              {summary.map((r) => (
+                <div key={r.k}><span>{r.k}</span><b>{r.v}</b></div>
+              ))}
+            </div>
+          )
+        ) : (
           <div className="scene3d-kv">
-            {summary.map((r) => (
-              <div key={r.k}><span>{r.k}</span><b>{r.v}</b></div>
-            ))}
+            <div><span>全屋开启</span><b>{houseOn} / {devices.length}</b></div>
+            <div><span>家具</span><b>{furniture.length} 件</b></div>
+            <div><span>3D 设备</span><b>{renderable} 台</b></div>
+            <div><span>数据传感器</span><b>{devices.length - renderable} 个</b></div>
           </div>
         )}
-        <p className="scene3d-tip">拖动旋转 · 滚轮缩放 · 右键平移 · Esc 退出</p>
+        <p className="scene3d-tip">拖动旋转 · 滚轮缩放 · 点击房间或设备查看 · Esc 退出</p>
       </div>
       <div className="scene3d-actions">
         <button className="icon-btn text" onClick={() => resetRef.current()}>视角复位</button>
@@ -365,7 +617,8 @@ export function Scene3D(props: Props) {
       <div className="scene3d-legend">
         <span><i className="dot on" /> 开启设备</span>
         <span><i className="dot" /> 关闭设备</span>
-        <span><i className="halo" /> 当前设备</span>
+        <span><i className="halo" /> 当前选择</span>
+        <span className="scene3d-sensor-note">温湿度/人体/烟感仅数据，不渲染</span>
       </div>
     </div>
   );

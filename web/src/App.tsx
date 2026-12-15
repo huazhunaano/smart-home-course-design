@@ -162,8 +162,18 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (selectedDevice || selectedFurniture) setInspectorOpen(true);
-  }, [selectedDevice, selectedFurniture]);
+    if (!(selectedDevice || selectedFurniture)) return;
+    // 3D 沙盘在窄屏下用抽屉展示控制面板，会遮住沙盘，此时先只更新 HUD
+    const narrow = window.matchMedia("(max-width: 1400px), (max-height: 820px)").matches;
+    if (!view3d || !narrow) setInspectorOpen(true);
+  }, [selectedDevice, selectedFurniture, view3d]);
+
+  // 进入 3D 时收起窄屏抽屉，避免面板遮住整屋沙盘
+  useEffect(() => {
+    if (view3d && window.matchMedia("(max-width: 1400px), (max-height: 820px)").matches) {
+      setInspectorOpen(false);
+    }
+  }, [view3d]);
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 1400px), (max-height: 820px)");
@@ -453,22 +463,12 @@ export default function App() {
   }, [selectedFurniture, furniture, view3d, manageOpen]);
 
   const onEnter3D = () => {
-    if (!currentDevice) {
-      notify("请先在平面图或设备列表中选择一个设备", true);
-      return;
-    }
     if (!hasWebGL()) {
       notify("当前浏览器不支持 WebGL，已保持 2D 平面图", true);
       return;
     }
     setView3d(true);
   };
-
-  const currentRoom = rooms.find((r) => r.id === currentDevice?.roomId) ?? null;
-
-  useEffect(() => {
-    if (view3d && !currentDevice) setView3d(false);
-  }, [view3d, currentDevice]);
 
   if (authState === "checking") {
     return (
@@ -636,7 +636,9 @@ export default function App() {
             </div>
             <div className="room-hero-actions">
               <button className="btn small" onClick={() => setLibraryOpen((v) => !v)}>+ 添加家具</button>
-              <button className="btn small" onClick={onEnter3D}>3D 视图</button>
+              <button className="btn small" onClick={view3d ? () => setView3d(false) : onEnter3D}>
+                {view3d ? "返回 2D" : "3D 沙盘"}
+              </button>
             </div>
           </div>
 
@@ -687,15 +689,27 @@ export default function App() {
             />
           )}
           <div className="plan-area">
-            {view3d && currentDevice && currentRoom ? (
-              <Suspense fallback={<div className="scene3d scene3d-loading">正在载入 3D 场景…</div>}>
+            {view3d ? (
+              <Suspense fallback={<div className="scene3d scene3d-loading">正在载入全屋 3D 沙盘…</div>}>
                 <Scene3D
                   key={theme}
-                  room={currentRoom}
-                  device={currentDevice}
-                  devices={roomDevices}
+                  rooms={rooms}
+                  devices={devices}
                   furniture={furniture}
                   types={types}
+                  selectedRoom={selectedRoom}
+                  selectedDevice={selectedDevice}
+                  onSelectRoom={(id) => {
+                    setSelectedRoom(id);
+                    setSelectedDevice(null);
+                    setSelectedFurniture(null);
+                  }}
+                  onSelectDevice={(id) => {
+                    setSelectedDevice(id);
+                    setSelectedFurniture(null);
+                    const d = devices.find((x) => x.id === id);
+                    if (d) setSelectedRoom(d.roomId);
+                  }}
                   onExit={() => setView3d(false)}
                 />
               </Suspense>
