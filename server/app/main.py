@@ -108,6 +108,11 @@ class RoomPatch(BaseModel):
     sort: int | None = None
 
 
+class RoomCarveIn(BaseModel):
+    name: str
+    polygon: list[list[float]]
+
+
 class DeviceIn(BaseModel):
     roomId: str
     type: str
@@ -245,6 +250,13 @@ async def room_add(body: RoomIn):
     room = inventory.create_room(body.model_dump())
     await broadcast({"type": "room.created", "data": room})
     return room
+
+
+@app.post("/api/rooms/{room_id}/carve", status_code=201)
+async def room_carve(room_id: str, body: RoomCarveIn):
+    result = inventory.carve_room(room_id, body.model_dump())
+    await broadcast({"type": "room.carved", "data": result})
+    return result
 
 
 @app.patch("/api/rooms/{room_id}")

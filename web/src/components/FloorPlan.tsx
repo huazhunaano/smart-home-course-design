@@ -15,7 +15,8 @@ type Props = {
   onSelectDevice: (id: string) => void;
   onSelectFurniture: (id: string) => void;
   onMoveFurniture: (id: string, x: number, y: number) => void;
-  onCreateRoom: (name: string, polygon: number[][]) => Promise<boolean>;
+  onCarveRoom: (parentId: string, name: string, polygon: number[][]) => Promise<boolean>;
+  parentRoomId: string;
   onEnter3D: () => void;
   matchedIds?: Set<string> | null;
   searching?: boolean;
@@ -127,7 +128,9 @@ export function FloorPlan(props: Props) {
   const [points, setPoints] = useState<Pt[]>([]);
   const pointsRef = useRef<Pt[]>([]);
   const [roomName, setRoomName] = useState("");
+  const [drawParent, setDrawParent] = useState("");
   const typeMap = new Map(types.map((t) => [t.id, t]));
+  const parentRoom = rooms.find((r) => r.id === (drawParent || props.parentRoomId)) ?? null;
 
   const positions = useMemo(
     () => devicePositions(rooms, devices, furniture, types),
@@ -177,6 +180,9 @@ export function FloorPlan(props: Props) {
   const furniturePos = (f: Furniture) => (drag && drag.id === f.id ? { ...f, x: drag.x, y: drag.y } : f);
 
   const startDrawing = () => {
+    const parent = rooms.find((r) => r.id === props.parentRoomId);
+    if (!parent) return;
+    setDrawParent(parent.id);
     setDrawing(true);
     setPoints([]);
     pointsRef.current = [];
@@ -188,6 +194,7 @@ export function FloorPlan(props: Props) {
     setDrawing(false);
     setPoints([]);
     pointsRef.current = [];
+    setDrawParent("");
     finishing.current = false;
   };
 
@@ -200,11 +207,14 @@ export function FloorPlan(props: Props) {
     if (cleaned.length < 3) return;
     finishing.current = true;
     setDrawing(false);
-    const ok = await props.onCreateRoom(roomName.trim() || `新房间 ${rooms.length + 1}`,
+    const parentId = drawParent || props.parentRoomId;
+    const ok = await props.onCarveRoom(parentId,
+                                        roomName.trim() || `新房间 ${rooms.length + 1}`,
                                         cleaned.map((p) => [p[0], p[1]]));
     if (ok) {
       setPoints([]);
       pointsRef.current = [];
+      setDrawParent("");
     } else {
       setDrawing(true);
     }
@@ -283,12 +293,16 @@ export function FloorPlan(props: Props) {
       <div className="plan-head">
         <span>
           {drawing
-            ? "画墙模式：单击落点，双击或点击首点闭合，Esc 取消"
+            ? `扣出房间：在「${parentRoom?.name ?? "当前房间"}」内画闭合区域，至少贴住一段墙；双击或点击首点闭合，Esc 取消`
             : "平面图 · 点击房间或设备查看"}
         </span>
         <div className="plan-tools">
           {!drawing && (
-            <button className="icon-btn text" onClick={startDrawing}>画房间</button>
+            <button className="icon-btn text" onClick={startDrawing}
+              disabled={!parentRoom}
+              title={parentRoom ? `从「${parentRoom.name}」扣出一个新房间` : "请先选择一个房间"}>
+              扣出房间
+            </button>
           )}
           <button className="icon-btn text strong" onClick={props.onEnter3D}
             title="查看全屋 3D 沙盘">
@@ -310,7 +324,7 @@ export function FloorPlan(props: Props) {
           <button className="btn small" disabled={!points.length}
                   onClick={undoPoint}>撤销一步</button>
           <button className="btn small" onClick={cancelDrawing}>取消</button>
-          <span className="hint-inline">已落点 {points.length} 个 · 10 cm 网格与墙端点吸附</span>
+          <span className="hint-inline">已落点 {points.length} 个 · 需贴住父房间墙边 · 10 cm 网格吸附</span>
         </div>
       )}
 

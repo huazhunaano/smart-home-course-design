@@ -121,6 +121,11 @@ export const api = {
 
   addRoom: (body: { name: string; polygon: number[][]; walls?: Wall[] }) =>
     req<Room>("/api/rooms", { method: "POST", body: JSON.stringify(body) }),
+  carveRoom: (id: string, body: { name: string; polygon: number[][] }) =>
+    req<{ parent: Room; room: Room }>(`/api/rooms/${id}/carve`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   updateRoom: (id: string, body: Partial<{ name: string; polygon: number[][]; walls: Wall[] }>) =>
     req<Room>(`/api/rooms/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteRoom: (id: string) => req(`/api/rooms/${id}`, { method: "DELETE" }),

@@ -272,6 +272,19 @@ class Repository:
                     return None
         return self.get_room(room_id)
 
+    def carve_room(self, room_id: str, patch: dict, child: dict) -> dict | None:
+        """同一事务内更新父房间轮廓并新建子房间。"""
+        with self.transaction() as c:
+            cur = c.execute(
+                "UPDATE rooms SET polygon=?, walls=? WHERE id=?",
+                (json.dumps(patch["polygon"]), json.dumps(patch["walls"]), room_id))
+            if cur.rowcount == 0:
+                return None
+            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?)",
+                      (child["id"], child["name"], json.dumps(child["polygon"]),
+                       json.dumps(child["walls"]), child["sort"]))
+        return self.get_room(room_id)
+
     def delete_room(self, room_id: str) -> bool:
         with self.transaction() as c:
             cur = c.execute("DELETE FROM rooms WHERE id=?", (room_id,))
