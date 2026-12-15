@@ -128,7 +128,8 @@ export const api = {
     }),
   updateRoom: (id: string, body: Partial<{ name: string; polygon: number[][]; walls: Wall[] }>) =>
     req<Room>(`/api/rooms/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  deleteRoom: (id: string) => req(`/api/rooms/${id}`, { method: "DELETE" }),
+  deleteRoom: (id: string) =>
+    req<{ roomId: string; mergedInto?: string | null }>(`/api/rooms/${id}`, { method: "DELETE" }),
 
   addDevice: (body: { roomId: string; type: string; name?: string }) =>
     req<Device>("/api/devices", { method: "POST", body: JSON.stringify(body) }),

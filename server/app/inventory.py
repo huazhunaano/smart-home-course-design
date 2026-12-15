@@ -186,6 +186,33 @@ def _walls(value, polygon: list[list[float]]) -> list[list[float]]:
 CARVE_SHARED_MIN = 5.0
 
 
+def _simplify_collinear(points: list[list[float]]) -> list[list[float]]:
+    """去掉重复点与共线中间点，避免布尔运算留下多余顶点。"""
+    cleaned: list[list[float]] = []
+    for point in points:
+        if not cleaned or point != cleaned[-1]:
+            cleaned.append(point)
+    if len(cleaned) > 1 and cleaned[0] == cleaned[-1]:
+        cleaned.pop()
+    changed = True
+    while changed and len(cleaned) > 3:
+        changed = False
+        result: list[list[float]] = []
+        n = len(cleaned)
+        for i, point in enumerate(cleaned):
+            prev = cleaned[(i - 1) % n]
+            nxt = cleaned[(i + 1) % n]
+            if abs(_cross(prev, point, nxt)) < 1e-6:
+                changed = True
+                continue
+            result.append(point)
+        if len(result) >= 3:
+            cleaned = result
+        else:
+            break
+    return cleaned
+
+
 def _carve_remaining(parent: list[list[float]],
                      child: list[list[float]]) -> list[list[float]]:
     """从父房间扣出子房间，返回父房间剩余轮廓。
@@ -215,13 +242,21 @@ def _carve_remaining(parent: list[list[float]],
         raise DomainError("ROOM_CARVE_HOLE",
                           "新房间不能完全悬空在房间中间，请贴住至少一段墙边", 409)
     points = [[round(x, 1), round(y, 1)] for x, y in list(remaining.exterior.coords)[:-1]]
-    cleaned: list[list[float]] = []
-    for point in points:
-        if not cleaned or point != cleaned[-1]:
-            cleaned.append(point)
-    if len(cleaned) > 1 and cleaned[0] == cleaned[-1]:
-        cleaned.pop()
-    return cleaned
+    return _simplify_collinear(points)
+
+
+def _merge_parent(parent: list[list[float]],
+                  child: list[list[float]]) -> list[list[float]] | None:
+    """删除扣出的子房间时，把区域并回父房间；无法合并时返回 None。"""
+    merged = Polygon(parent).union(Polygon(child))
+    if merged.geom_type != "Polygon" or len(merged.interiors) > 0:
+        return None
+    points = [[round(x, 1), round(y, 1)] for x, y in list(merged.exterior.coords)[:-1]]
+    cleaned = _simplify_collinear(points)
+    try:
+        return _polygon(cleaned)
+    except DomainError:
+        return None
 
 
 def _size(value, label: str) -> int:
@@ -307,6 +342,7 @@ class InventoryService:
             "polygon": child_polygon,
             "walls": _walls(None, child_polygon),
             "sort": self.repo.next_room_sort(),
+            "parentId": room_id,
         }
         self.repo.carve_room(
             room_id,
@@ -351,8 +387,16 @@ class InventoryService:
                 f"{usage['furniture']} 件家具，请先迁移或删除",
                 409,
             )
-        self.repo.delete_room(room_id)
-        return {"roomId": room_id}
+        parent_id = room.get("parentId")
+        parent = self.repo.get_room(parent_id) if parent_id else None
+        merged = _merge_parent(parent["polygon"], room["polygon"]) if parent else None
+        if merged:
+            self.repo.delete_room_merging(
+                room_id, parent["id"],
+                {"polygon": merged, "walls": _walls(None, merged)})
+        else:
+            self.repo.delete_room(room_id)
+        return {"roomId": room_id, "mergedInto": parent["id"] if merged else None}
 
     # ---------- 设备 ----------
     @staticmethod

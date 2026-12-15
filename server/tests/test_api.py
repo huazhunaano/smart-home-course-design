@@ -117,8 +117,11 @@ def test_room_carve_corner_and_rejections(client):
     assert parent_now["name"] == "扣出测试父房间"
     assert child["walls"] and len(child["polygon"]) == 4
 
-    # 清理：先删子房间，再删父房间
+    # 清理：先删子房间，区域应并回父房间；再删父房间
     assert client.delete(f"/api/rooms/{child['id']}").status_code == 200
+    restored = next(r for r in client.get("/api/rooms").json() if r["id"] == parent["id"])
+    assert len(restored["polygon"]) == 4
+    assert {tuple(p) for p in restored["polygon"]} == {tuple(p) for p in parent["polygon"]}
     assert client.delete(f"/api/rooms/{parent['id']}").status_code == 200
 
 

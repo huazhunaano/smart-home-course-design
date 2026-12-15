@@ -25,7 +25,7 @@ def now_iso() -> str:
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, polygon TEXT NOT NULL,
-  walls TEXT, sort INTEGER NOT NULL
+  walls TEXT, sort INTEGER NOT NULL, parent_id TEXT
 );
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY, room_id TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL,
@@ -141,16 +141,19 @@ class Repository:
         columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(rooms)")}
         if "walls" not in columns:
             self._conn.execute("ALTER TABLE rooms ADD COLUMN walls TEXT")
-            self._conn.commit()
+        if "parent_id" not in columns:
+            self._conn.execute("ALTER TABLE rooms ADD COLUMN parent_id TEXT")
+        self._conn.commit()
 
     def _seed(self) -> None:
         cur = self._conn.execute("SELECT COUNT(*) AS n FROM rooms")
         if cur.fetchone()["n"]:
             return
         for rid, name, polygon, sort in catalog.ROOMS:
-            self._conn.execute("INSERT INTO rooms VALUES (?,?,?,?,?)",
-                               (rid, name, json.dumps(polygon),
-                                json.dumps(catalog.walls_from_polygon(polygon)), sort))
+            self._conn.execute(
+                "INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?)",
+                (rid, name, json.dumps(polygon),
+                 json.dumps(catalog.walls_from_polygon(polygon)), sort))
         for fid, fname, w, h in catalog.FURNITURE_TYPES:
             self._conn.execute("INSERT INTO furniture_types VALUES (?,?,?,?)", (fid, fname, w, h))
         ts = now_iso()
@@ -199,7 +202,7 @@ class Repository:
         polygon = json.loads(r["polygon"])
         walls = json.loads(r["walls"]) if r["walls"] else catalog.walls_from_polygon(polygon)
         return {"id": r["id"], "name": r["name"], "polygon": polygon,
-                "walls": walls, "sort": r["sort"]}
+                "walls": walls, "sort": r["sort"], "parentId": r["parent_id"]}
 
     def list_rooms(self) -> list[dict]:
         with self._lock:
@@ -245,9 +248,9 @@ class Repository:
 
     def create_room(self, room: dict) -> dict:
         with self.transaction() as c:
-            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?)",
+            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort,parent_id) VALUES (?,?,?,?,?,?)",
                       (room["id"], room["name"], json.dumps(room["polygon"]),
-                       json.dumps(room["walls"]), room["sort"]))
+                       json.dumps(room["walls"]), room["sort"], room.get("parentId")))
         return self.get_room(room["id"])  # type: ignore[return-value]
 
     def update_room(self, room_id: str, patch: dict) -> dict | None:
@@ -280,10 +283,18 @@ class Repository:
                 (json.dumps(patch["polygon"]), json.dumps(patch["walls"]), room_id))
             if cur.rowcount == 0:
                 return None
-            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?)",
+            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort,parent_id) VALUES (?,?,?,?,?,?)",
                       (child["id"], child["name"], json.dumps(child["polygon"]),
-                       json.dumps(child["walls"]), child["sort"]))
+                       json.dumps(child["walls"]), child["sort"], child.get("parentId")))
         return self.get_room(room_id)
+
+    def delete_room_merging(self, child_id: str, parent_id: str, patch: dict) -> None:
+        """删除扣出的子房间，并把区域并回父房间。"""
+        with self.transaction() as c:
+            c.execute("UPDATE rooms SET polygon=?, walls=? WHERE id=?",
+                      (json.dumps(patch["polygon"]), json.dumps(patch["walls"]), parent_id))
+            c.execute("DELETE FROM rooms WHERE id=?", (child_id,))
+            c.execute("DELETE FROM env_samples WHERE room_id=?", (child_id,))
 
     def delete_room(self, room_id: str) -> bool:
         with self.transaction() as c:
