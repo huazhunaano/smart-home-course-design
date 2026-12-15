@@ -290,12 +290,9 @@ export function FloorPlan(props: Props) {
           {!drawing && (
             <button className="icon-btn text" onClick={startDrawing}>画房间</button>
           )}
-          <button
-            className={selectedDevice ? "icon-btn text strong" : "icon-btn text"}
-            onClick={props.onEnter3D}
-            title={selectedDevice ? "查看该设备附近的 3D 场景" : "请先选择一个设备"}
-          >
-            3D 视图
+          <button className="icon-btn text strong" onClick={props.onEnter3D}
+            title="查看全屋 3D 沙盘">
+            3D 沙盘
           </button>
           <button className="icon-btn" aria-label="缩小"
             onClick={() => { setAutoFit(false); setScale((s) => Math.max(0.3, +(s - 0.1).toFixed(2))); }}>−</button>
