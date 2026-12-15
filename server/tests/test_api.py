@@ -81,6 +81,47 @@ def test_room_delete_blocked_when_occupied(client):
     assert r.json()["detail"]["error"] == "ROOM_NOT_EMPTY"
 
 
+def test_room_carve_corner_and_rejections(client):
+    parent = client.post("/api/rooms", json={
+        "name": "扣出测试父房间",
+        "polygon": [[20, 650], [380, 650], [380, 790], [20, 790]],
+    }).json()
+
+    # 完全悬空、不贴墙：拒绝
+    floating = client.post(f"/api/rooms/{parent['id']}/carve", json={
+        "name": "悬空衣帽间",
+        "polygon": [[120, 690], [220, 690], [220, 760], [120, 760]],
+    })
+    assert floating.status_code == 409
+    assert floating.json()["detail"]["error"] == "ROOM_CARVE_NOT_TOUCHING"
+
+    # 贯穿父房间，扣出后会把父房间切成两块：拒绝
+    strip = client.post(f"/api/rooms/{parent['id']}/carve", json={
+        "name": "贯穿衣帽间",
+        "polygon": [[190, 650], [210, 650], [210, 790], [190, 790]],
+    })
+    assert strip.status_code == 409
+    assert strip.json()["detail"]["error"] == "ROOM_CARVE_SPLITS"
+
+    # 贴角扣出：父房间变 L 形，新房间共享两面墙
+    carved = client.post(f"/api/rooms/{parent['id']}/carve", json={
+        "name": "扣出测试衣帽间",
+        "polygon": [[20, 650], [140, 650], [140, 720], [20, 720]],
+    })
+    assert carved.status_code == 201
+    body = carved.json()
+    child = body["room"]
+    parent_now = body["parent"]
+    assert child["id"] != parent["id"]
+    assert len(parent_now["polygon"]) > 4
+    assert parent_now["name"] == "扣出测试父房间"
+    assert child["walls"] and len(child["polygon"]) == 4
+
+    # 清理：先删子房间，再删父房间
+    assert client.delete(f"/api/rooms/{child['id']}").status_code == 200
+    assert client.delete(f"/api/rooms/{parent['id']}").status_code == 200
+
+
 def test_device_crud_and_unbind(client):
     room = client.post("/api/rooms", json={
         "name": "测试设备房",

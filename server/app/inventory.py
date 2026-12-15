@@ -11,6 +11,8 @@ import math
 import re
 import uuid
 
+from shapely.geometry import Polygon
+
 from . import catalog
 from .drivers import DriverRegistry
 from .errors import DomainError
@@ -181,6 +183,47 @@ def _walls(value, polygon: list[list[float]]) -> list[list[float]]:
     return walls
 
 
+CARVE_SHARED_MIN = 5.0
+
+
+def _carve_remaining(parent: list[list[float]],
+                     child: list[list[float]]) -> list[list[float]]:
+    """从父房间扣出子房间，返回父房间剩余轮廓。
+
+    只支持贴墙/贴角扣出：子房间必须与父房间共享至少一段墙边，
+    扣出后父房间仍是单个简单多边形，不产生洞。
+    """
+    parent_shape = Polygon(parent)
+    child_shape = Polygon(child)
+    if not parent_shape.is_valid or not child_shape.is_valid:
+        raise DomainError("INVALID_GEOMETRY", "房间多边形无效")
+    if not parent_shape.covers(child_shape):
+        raise DomainError("ROOM_CARVE_OUTSIDE", "新房间必须完全位于父房间内", 409)
+    shared = parent_shape.boundary.intersection(child_shape.boundary).length
+    if shared < CARVE_SHARED_MIN:
+        raise DomainError("ROOM_CARVE_NOT_TOUCHING",
+                          "新房间至少要贴住父房间的一段墙边", 409)
+    remaining = parent_shape.difference(child_shape)
+    if remaining.is_empty or remaining.area < 100:
+        raise DomainError("ROOM_CARVE_TOO_SMALL", "扣出后父房间面积过小", 409)
+    if remaining.geom_type == "MultiPolygon":
+        raise DomainError("ROOM_CARVE_SPLITS",
+                          "扣出后父房间会被分成多块，请调整形状或改用拆分", 409)
+    if remaining.geom_type != "Polygon":
+        raise DomainError("INVALID_GEOMETRY", "扣出结果不是有效房间")
+    if len(remaining.interiors) > 0:
+        raise DomainError("ROOM_CARVE_HOLE",
+                          "新房间不能完全悬空在房间中间，请贴住至少一段墙边", 409)
+    points = [[round(x, 1), round(y, 1)] for x, y in list(remaining.exterior.coords)[:-1]]
+    cleaned: list[list[float]] = []
+    for point in points:
+        if not cleaned or point != cleaned[-1]:
+            cleaned.append(point)
+    if len(cleaned) > 1 and cleaned[0] == cleaned[-1]:
+        cleaned.pop()
+    return cleaned
+
+
 def _size(value, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise DomainError("INVALID_SIZE", f"{label}必须是整数厘米")
@@ -230,6 +273,46 @@ class InventoryService:
             "sort": int(data.get("sort") or self.repo.next_room_sort()),
         }
         return self.repo.create_room(room)
+
+    def carve_room(self, room_id: str, data: dict) -> dict:
+        """从现有房间扣出一块贴墙区域作为新房间。"""
+        parent = self.repo.get_room(room_id)
+        if parent is None:
+            raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
+        name = _name(data.get("name"), "房间名称")
+        if self.repo.room_name_exists(name):
+            raise DomainError("ROOM_NAME_EXISTS", f"房间名称「{name}」已存在", 409)
+        child_polygon = _polygon(data.get("polygon"))
+        remaining = _polygon(_carve_remaining(parent["polygon"], child_polygon))
+
+        child_shape = Polygon(child_polygon)
+        types = {t["id"]: t for t in self.repo.furniture_types()}
+        conflicts: list[str] = []
+        for item in self.repo.list_furniture(room_id=room_id):
+            ftype = types.get(item["typeId"])
+            corners = _furniture_corners(
+                item["x"], item["y"],
+                ftype["w"] if ftype else 60, ftype["h"] if ftype else 60,
+                item["rotation"])
+            if Polygon(corners).intersection(child_shape).area > 1:
+                conflicts.append(item["name"])
+        if conflicts:
+            names = "、".join(conflicts[:3]) + ("等" if len(conflicts) > 3 else "")
+            raise DomainError("ROOM_CARVE_OCCUPIED",
+                              f"扣出区域内有家具：{names}，请先移出或调整位置", 409)
+
+        child = {
+            "id": self.repo.next_room_id(),
+            "name": name,
+            "polygon": child_polygon,
+            "walls": _walls(None, child_polygon),
+            "sort": self.repo.next_room_sort(),
+        }
+        self.repo.carve_room(
+            room_id,
+            {"polygon": remaining, "walls": _walls(None, remaining)},
+            child)
+        return {"parent": self.repo.get_room(room_id), "room": child}
 
     def update_room(self, room_id: str, data: dict) -> dict:
         if self.repo.get_room(room_id) is None:

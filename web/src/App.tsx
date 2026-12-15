@@ -314,14 +314,15 @@ export default function App() {
     }
   };
 
-  const onCreateRoom = async (name: string, polygon: number[][]): Promise<boolean> => {
+  const onCarveRoom = async (parentId: string, name: string,
+                             polygon: number[][]): Promise<boolean> => {
     try {
-      const room = await api.addRoom({ name, polygon });
+      const result = await api.carveRoom(parentId, { name, polygon });
       await loadAll();
-      setSelectedRoom(room.id);
+      setSelectedRoom(result.room.id);
       setSelectedDevice(null);
       setSelectedFurniture(null);
-      notify(`已创建房间「${room.name}」`);
+      notify(`已从「${result.parent.name}」扣出房间「${result.room.name}」`);
       return true;
     } catch (e: any) {
       notify(String(e.message || e), true);
@@ -736,7 +737,8 @@ export default function App() {
                   if (f) setSelectedRoom(f.roomId);
                 }}
                 onMoveFurniture={onMoveFurniture}
-                onCreateRoom={onCreateRoom}
+                onCarveRoom={onCarveRoom}
+                parentRoomId={selectedRoom}
                 onEnter3D={onEnter3D}
                 matchedIds={matchedIds}
                 searching={searching}
