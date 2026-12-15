@@ -233,6 +233,22 @@ export default function App() {
   const roomDevices = useMemo(() => devices.filter((d) => d.roomId === selectedRoom), [devices, selectedRoom]);
   const roomFurniture = useMemo(() => furniture.filter((f) => f.roomId === selectedRoom), [furniture, selectedRoom]);
   const selectedRoomData = rooms.find((r) => r.id === selectedRoom) ?? null;
+
+  const onDeleteRoom = async () => {
+    if (!selectedRoomData) return;
+    const name = selectedRoomData.name;
+    const mergeHint = selectedRoomData.parentId ? "，扣出的区域会并回父房间" : "";
+    if (!window.confirm(`删除房间「${name}」？房间内不能有设备或家具${mergeHint}。`)) return;
+    try {
+      const res = await api.deleteRoom(selectedRoomData.id);
+      await loadAll();
+      notify(res.mergedInto
+        ? `已删除房间「${name}」，区域已并回父房间`
+        : `已删除房间「${name}」`);
+    } catch (e: any) {
+      notify(String(e.message || e), true);
+    }
+  };
   const onlineCount = devices.filter((d) => d.state?.online !== false).length;
   const currentDevice = devices.find((d) => d.id === selectedDevice) ?? null;
   const currentFurniture = furniture.find((f) => f.id === selectedFurniture) ?? null;
@@ -639,6 +655,10 @@ export default function App() {
               <button className="btn small" onClick={() => setLibraryOpen((v) => !v)}>+ 添加家具</button>
               <button className="btn small" onClick={view3d ? () => setView3d(false) : onEnter3D}>
                 {view3d ? "返回 2D" : "3D 沙盘"}
+              </button>
+              <button className="btn small danger" onClick={onDeleteRoom}
+                title="房间内不能有设备或家具">
+                删除房间
               </button>
             </div>
           </div>

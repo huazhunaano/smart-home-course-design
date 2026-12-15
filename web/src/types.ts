@@ -1,6 +1,9 @@
 export type Wall = [number, number, number, number];
 
-export type Room = { id: string; name: string; polygon: number[][]; walls?: Wall[]; sort?: number };
+export type Room = {
+  id: string; name: string; polygon: number[][]; walls?: Wall[]; sort?: number;
+  parentId?: string | null;
+};
 
 export type DeviceState = Record<string, any>;
 
