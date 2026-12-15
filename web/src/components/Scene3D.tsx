@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { Device, Furniture, FurnitureType, Room } from "../types";
 import { centroid, devicePositions } from "../layout";
 
@@ -10,6 +11,118 @@ const WALL_T = 0.1;
 
 // 温湿度、人体、光照、烟感只提供数据，不做 3D 实体
 const SENSOR_TYPES = new Set(["thsensor", "presence", "lux", "smoke"]);
+
+type Mount = "floor" | "table" | "wall" | "center";
+
+type ModelSpec = {
+  file: string;
+  size: number; // 模型最大边的目标长度（米）
+  mount: Mount;
+  y?: number; // table / wall / center 的安装高度
+  turn?: number; // 模型正面朝向修正（弧度）
+};
+
+// 模型来源与许可见 web/public/models/ATTRIBUTION.md
+const MODEL_SPECS: Record<string, ModelSpec> = {
+  "light-ceiling": { file: "light-ceiling.glb", size: 0.5, mount: "center", y: 1.12 },
+  "light-wall": { file: "light-wall.glb", size: 0.34, mount: "wall", y: 1.0 },
+  "light-table": { file: "light-table.glb", size: 0.42, mount: "table", y: 0.52 },
+  ac: { file: "ac.glb", size: 0.95, mount: "wall", y: 1.02 },
+  curtain: { file: "curtain.glb", size: 1.05, mount: "wall", y: 0.56 },
+  tv: { file: "tv.glb", size: 0.92, mount: "table", y: 0.5 },
+  speaker: { file: "speaker.glb", size: 0.34, mount: "floor" },
+  purifier: { file: "purifier.glb", size: 0.62, mount: "floor" },
+  robot: { file: "robot.glb", size: 0.35, mount: "floor" },
+  hood: { file: "hood.glb", size: 0.8, mount: "wall", y: 1.0 },
+  dishwasher: { file: "dishwasher.glb", size: 0.85, mount: "floor" },
+  ricecooker: { file: "ricecooker.glb", size: 0.32, mount: "table", y: 0.72 },
+  fridge: { file: "fridge.glb", size: 1.85, mount: "floor" },
+  socket: { file: "socket.glb", size: 0.14, mount: "wall", y: 0.35 },
+  waterheater: { file: "waterheater.glb", size: 0.82, mount: "floor" },
+  washer: { file: "washer.glb", size: 0.9, mount: "floor" },
+  lock: { file: "lock.glb", size: 0.26, mount: "wall", y: 1.0 },
+};
+
+const MODEL_BY_TYPE: Record<string, string> = {
+  light: "light-ceiling",
+  ac: "ac",
+  curtain: "curtain",
+  tv: "tv",
+  speaker: "speaker",
+  purifier: "purifier",
+  robot: "robot",
+  hood: "hood",
+  dishwasher: "dishwasher",
+  ricecooker: "ricecooker",
+  fridge: "fridge",
+  socket: "socket",
+  waterheater: "waterheater",
+  washer: "washer",
+  lock: "lock",
+};
+
+// 少数灯具有更合适的外观：镜前灯/橱柜灯、床头灯/夜灯
+const MODEL_BY_DEVICE: Record<string, string> = {
+  "light.bath": "light-wall",
+  "light.kitchen": "light-wall",
+  "light.master": "light-table",
+  "light.elder": "light-table",
+};
+
+const MODEL_BASE = `${import.meta.env.BASE_URL}models/devices/`;
+const gltfLoader = new GLTFLoader();
+const modelCache = new Map<string, Promise<THREE.Group>>();
+
+function loadDeviceModel(file: string): Promise<THREE.Group> {
+  let cached = modelCache.get(file);
+  if (!cached) {
+    cached = gltfLoader.loadAsync(MODEL_BASE + file)
+      .then((gltf) => gltf.scene)
+      .catch((err) => {
+        modelCache.delete(file);
+        throw err;
+      });
+    modelCache.set(file, cached);
+  }
+  return cached;
+}
+
+// 墙面安装：把设备点吸附到最近的墙，并朝房间中心
+function wallAnchor(room: Room, xCm: number, yCm: number) {
+  const poly = room.polygon;
+  const px = wx(xCm);
+  const pz = wz(yCm);
+  let bestX = px;
+  let bestZ = pz;
+  let bestD2 = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const ax = wx(a[0]);
+    const az = wz(a[1]);
+    const bx = wx(b[0]);
+    const bz = wz(b[1]);
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2));
+    const qx = ax + t * dx;
+    const qz = az + t * dz;
+    const d2 = (qx - px) ** 2 + (qz - pz) ** 2;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestX = qx;
+      bestZ = qz;
+    }
+  }
+  const [ccx, ccy] = centroid(poly);
+  let nx = wx(ccx) - bestX;
+  let nz = wz(ccy) - bestZ;
+  const len = Math.hypot(nx, nz) || 1;
+  nx /= len;
+  nz /= len;
+  return { x: bestX + nx * 0.18, z: bestZ + nz * 0.18, rot: Math.atan2(nx, nz) };
+}
 
 const FURNITURE_H: Record<string, number> = {
   sofa: 0.75,
@@ -67,9 +180,11 @@ type RoomVisual = {
 type Marker = {
   ball: THREE.Mesh;
   pole: THREE.Mesh;
+  hit: THREE.Mesh;
   ring: THREE.Mesh;
   halo: THREE.Mesh;
   roomId: string;
+  model?: THREE.Group;
 };
 
 const wx = (cm: number) => cm * CM;
@@ -114,6 +229,8 @@ export function Scene3D(props: Props) {
   const markers = useRef(new Map<string, Marker>());
   const roomVisuals = useRef(new Map<string, RoomVisual>());
   const labels = useRef<Label[]>([]);
+  const selectedRef = useRef(selectedDevice);
+  selectedRef.current = selectedDevice;
   const callbacks = useRef({ onSelectRoom: props.onSelectRoom, onSelectDevice: props.onSelectDevice });
   callbacks.current = { onSelectRoom: props.onSelectRoom, onSelectDevice: props.onSelectDevice };
 
@@ -143,6 +260,7 @@ export function Scene3D(props: Props) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     host.appendChild(renderer.domElement);
+    let disposed = false;
 
     const points = rooms.flatMap((r) => r.polygon);
     const xs = points.map((p) => wx(p[0]));
@@ -343,6 +461,67 @@ export function Scene3D(props: Props) {
     disposables.push(poleGeo, ballGeo, ringGeo, haloGeo, hitGeo,
       poleMat, poleActiveMat, ringMat, haloMat, hitMat);
 
+    const attachModel = (device: Device, room: Room, pxCm: number, pyCm: number, marker: Marker) => {
+      const kind = MODEL_BY_DEVICE[device.id] ?? MODEL_BY_TYPE[device.type];
+      const spec = kind ? MODEL_SPECS[kind] : undefined;
+      if (!spec) return;
+      const anchor = spec.mount === "wall"
+        ? wallAnchor(room, pxCm, pyCm)
+        : { x: wx(pxCm), z: wz(pyCm), rot: 0 };
+      const holder = new THREE.Group();
+      holder.position.set(anchor.x, spec.y ?? 0.003, anchor.z);
+      holder.rotation.y = anchor.rot + (spec.turn ?? 0);
+      holder.scale.setScalar(device.id === selectedRef.current ? 1.12 : 1);
+      scene.add(holder);
+      marker.model = holder;
+
+      void loadDeviceModel(spec.file).then((source) => {
+        if (disposed) return;
+        const content = source.clone(true);
+        content.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          if (kind === "curtain") {
+            const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const item of materials) {
+              const mat = item as THREE.MeshStandardMaterial;
+              // 原模型窗帘布是深蓝色，换成与整体米色风格协调的浅布色
+              if (mat.name === "Couch_Blue") mat.color.set("#c7bcaa");
+            }
+          }
+        });
+        const box = new THREE.Box3().setFromObject(content);
+        const size = box.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z) || 1;
+        content.scale.setScalar(spec.size / maxDim);
+        box.setFromObject(content);
+        const center = box.getCenter(new THREE.Vector3());
+        content.position.x = -center.x;
+        content.position.z = -center.z;
+        if (spec.mount === "floor" || spec.mount === "table") {
+          content.position.y = -box.min.y;
+          holder.position.y = spec.mount === "table" ? (spec.y ?? 0.5) : 0.003;
+        } else {
+          content.position.y = -center.y;
+          holder.position.y = spec.y ?? 0.8;
+        }
+        holder.add(content);
+        // 模型加载完成后隐藏抽象标记，保留地面环与选中光环
+        marker.pole.visible = false;
+        marker.ball.visible = false;
+        const finalBox = new THREE.Box3().setFromObject(holder);
+        const extent = finalBox.getSize(new THREE.Vector3());
+        marker.hit.position.set(
+          holder.position.x,
+          (finalBox.min.y + finalBox.max.y) / 2,
+          holder.position.z);
+        marker.hit.scale.setScalar(
+          Math.min(0.42, Math.max(0.18, Math.max(extent.x, extent.y, extent.z) * 0.55)));
+      }).catch(() => undefined);
+    };
+
     for (const d of devices.filter(canRender)) {
       const room = rooms.find((r) => r.id === d.roomId);
       if (!room) continue;
@@ -394,7 +573,8 @@ export function Scene3D(props: Props) {
       scene.add(hit);
       pickables.push(hit);
 
-      markers.current.set(d.id, { ball, pole, ring, halo, roomId: d.roomId });
+      markers.current.set(d.id, { ball, pole, hit, ring, halo, roomId: d.roomId });
+      attachModel(d, room, cx, cy, markers.current.get(d.id)!);
     }
 
     const selectedMarkerRoom = selectedDevice
@@ -498,6 +678,7 @@ export function Scene3D(props: Props) {
     animate();
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();
@@ -544,6 +725,7 @@ export function Scene3D(props: Props) {
       marker.pole.scale.y = active ? 1.7 : 1;
       marker.pole.position.y = active ? 0.47 : 0.275;
       marker.halo.visible = active;
+      marker.model?.scale.setScalar(active ? 1.12 : 1);
     }
   }, [selectedRoom, selectedDevice]);
 

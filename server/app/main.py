@@ -144,6 +144,7 @@ class FurnitureIn(BaseModel):
 
 
 class LoginIn(BaseModel):
+    username: str = auth.DEFAULT_USERNAME
     password: str
 
 
@@ -217,18 +218,19 @@ def health():
 
 @app.get("/api/auth/status")
 def auth_status():
-    return {"required": auth.auth_required(), "configured": auth.configured()}
+    return {"required": auth.auth_required(), "configured": repo.user_count() > 0}
 
 
 @app.post("/api/auth/login")
 def auth_login(body: LoginIn):
     if not auth.auth_required():
         return {"required": False, "token": None, "expiresAt": None}
-    if not auth.configured():
-        raise DomainError("AUTH_NOT_CONFIGURED", "服务端尚未配置登录口令", 503)
-    if not auth.verify_password(body.password):
-        raise DomainError("AUTH_FAILED", "口令错误", 401)
-    token, expires_at = auth.create_token()
+    if repo.user_count() == 0:
+        raise DomainError("AUTH_NOT_CONFIGURED", "服务端尚未创建登录账号", 503)
+    user = repo.get_user(body.username.strip())
+    if not user or not auth.verify_password_hash(user["password_hash"], body.password):
+        raise DomainError("AUTH_FAILED", "账号或密码错误", 401)
+    token, expires_at = auth.create_token(sub=user["username"])
     return {"required": True, "token": token, "expiresAt": expires_at}
 
 

@@ -34,19 +34,12 @@ if ($listener) {
     throw "端口 $Port 已被占用（PID: $pids）。可改用：powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Port 8001；或先停止占用进程。"
 }
 
-if (-not $env:SMART_HOME_PASSWORD -and -not $env:SMART_HOME_PASSWORD_HASH) {
-    $local = Join-Path $Root ".local"
-    if (-not (Test-Path $local)) { New-Item -ItemType Directory -Path $local | Out-Null }
-    $password = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 12 | ForEach-Object { [char]$_ })
-    $env:SMART_HOME_PASSWORD = $password
-    Set-Content -Path (Join-Path $local "admin_password.txt") -Value $password -Encoding utf8
-    Write-Host "已生成本机演示口令，保存在 .local\admin_password.txt" -ForegroundColor Yellow
-}
 if (-not $env:SMART_HOME_SECRET) {
     $env:SMART_HOME_SECRET = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 32 | ForEach-Object { [char]$_ })
 }
 if (-not $env:SMART_HOME_AUTH) { $env:SMART_HOME_AUTH = "on" }
 if (-not $env:SMART_HOME_SAMPLER) { $env:SMART_HOME_SAMPLER = "on" }
+Write-Host "登录账号：root / 123456（首次建库自动创建）" -ForegroundColor Yellow
 
 Write-Host "==> 安装后端依赖"
 Push-Location $Server

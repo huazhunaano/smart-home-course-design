@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import catalog
+from . import auth, catalog
 from .config import DEFAULT_CONFIG, load_config
 
 
@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS maintenance_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
   action TEXT NOT NULL, detail TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+  username TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
+  display_name TEXT, created_at TEXT NOT NULL
+);
 """
 
 FURNITURE_SEED = [
@@ -100,6 +104,7 @@ class Repository:
             self._conn.executescript(SCHEMA)
             self._migrate()
             self._seed()
+            self._seed_users()
             self._backfill_env()
             self._maintain_logs()
 
@@ -165,6 +170,17 @@ class Repository:
         for room_id, temp, hum in [("R2", 28.0, 58.0), ("R5", 27.0, 55.0), ("R7", 27.5, 56.0)]:
             self._conn.execute("INSERT INTO env_samples(room_id,temperature,humidity,ts) VALUES (?,?,?,?)",
                                (room_id, temp, hum, ts))
+        self._conn.commit()
+
+    def _seed_users(self) -> None:
+        """首次运行写入演示账号；已有账号时保持不动。"""
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
+        if row["n"]:
+            return
+        self._conn.execute(
+            "INSERT INTO users(username,password_hash,display_name,created_at) VALUES (?,?,?,?)",
+            (auth.DEFAULT_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
+             "管理员", now_iso()))
         self._conn.commit()
 
     @contextmanager
@@ -607,6 +623,18 @@ class Repository:
                 continue
         return out
 
+    # ---------- 账号 ----------
+    def get_user(self, username: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        return dict(row) if row else None
+
+    def user_count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+
+    # ---------- 配置 ----------
     def get_config(self, key: str) -> dict | None:
         with self._lock:
             r = self._conn.execute("SELECT value FROM app_config WHERE key = ?", (key,)).fetchone()
