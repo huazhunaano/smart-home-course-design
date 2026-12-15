@@ -125,6 +125,28 @@ def test_room_carve_corner_and_rejections(client):
     assert client.delete(f"/api/rooms/{parent['id']}").status_code == 200
 
 
+def test_restore_orphan_carve_on_startup(tmp_path):
+    import json
+
+    from app import catalog
+    from app.repository import Repository
+
+    db_path = str(tmp_path / "orphan.db")
+    repo = Repository(db_path)
+    carved = [[400, 0], [400, 420], [760, 420], [760, 68.3],
+              [700, 70], [700, 10], [760, 0]]
+    with repo.transaction() as conn:
+        conn.execute("UPDATE rooms SET polygon=?, walls=? WHERE id='R2'",
+                     (json.dumps(carved), json.dumps(catalog.walls_from_polygon(carved))))
+
+    reopened = Repository(db_path)
+    r2 = reopened.get_room("R2")
+    assert len(r2["polygon"]) == 4
+    assert {tuple(p) for p in r2["polygon"]} == {
+        (400, 0), (760, 0), (760, 420), (400, 420)
+    }
+
+
 def test_device_crud_and_unbind(client):
     room = client.post("/api/rooms", json={
         "name": "测试设备房",

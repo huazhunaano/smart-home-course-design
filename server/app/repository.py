@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from shapely.geometry import Polygon as ShapePolygon
+
 from . import auth, catalog
 from .config import DEFAULT_CONFIG, load_config
 
@@ -105,6 +107,7 @@ class Repository:
             self._migrate()
             self._seed()
             self._seed_users()
+            self._restore_orphan_carves()
             self._backfill_env()
             self._maintain_logs()
 
@@ -185,6 +188,58 @@ class Repository:
             (auth.DEFAULT_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
              "管理员", now_iso()))
         self._conn.commit()
+
+    def _restore_orphan_carves(self) -> None:
+        """旧版本扣出的子房间没有 parent_id；若子房间已删除，种子房间会留下缺口。
+
+        仅修复 R1–R9 这类内置房间：当前面积小于初始面积、轮廓完全落在初始房间内、
+        且没有其他房间占据缺口时，恢复为初始矩形，避免旧数据永久留下凹口。
+        """
+        other_rows = self._conn.execute("SELECT id, polygon FROM rooms").fetchall()
+        others = []
+        for row in other_rows:
+            try:
+                others.append((row["id"], ShapePolygon(json.loads(row["polygon"]))))
+            except (TypeError, ValueError):
+                continue
+        changed = False
+        for rid, name, seed_polygon, _sort in catalog.ROOMS:
+            row = self._conn.execute("SELECT polygon FROM rooms WHERE id = ?", (rid,)).fetchone()
+            if row is None:
+                continue
+            try:
+                current = json.loads(row["polygon"])
+            except (TypeError, ValueError):
+                continue
+            if current == seed_polygon:
+                continue
+            try:
+                current_shape = ShapePolygon(current)
+                seed_shape = ShapePolygon(seed_polygon)
+            except (TypeError, ValueError):
+                continue
+            if not current_shape.is_valid:
+                continue
+            if current_shape.area >= seed_shape.area - 1:
+                continue
+            if not seed_shape.covers(current_shape):
+                continue
+            occupied = any(
+                oid != rid and seed_shape.intersection(shape).area > 1
+                for oid, shape in others
+            )
+            if occupied:
+                continue
+            self._conn.execute(
+                "UPDATE rooms SET polygon=?, walls=? WHERE id=?",
+                (json.dumps(seed_polygon),
+                 json.dumps(catalog.walls_from_polygon(seed_polygon)), rid))
+            self._conn.execute(
+                "INSERT INTO maintenance_logs(ts,action,detail) VALUES (?,?,?)",
+                (now_iso(), "restore_orphan_carve", f"{rid} {name}"))
+            changed = True
+        if changed:
+            self._conn.commit()
 
     @contextmanager
     def transaction(self):
