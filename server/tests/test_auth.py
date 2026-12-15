@@ -8,9 +8,7 @@ from app import auth
 @pytest.fixture()
 def auth_on(monkeypatch):
     monkeypatch.setenv("SMART_HOME_AUTH", "on")
-    monkeypatch.setenv("SMART_HOME_PASSWORD", "test-pass")
     monkeypatch.setenv("SMART_HOME_SECRET", "test-secret")
-    monkeypatch.delenv("SMART_HOME_PASSWORD_HASH", raising=False)
 
 
 def _room_body():
@@ -21,8 +19,12 @@ def test_status_and_login(client, auth_on):
     status = client.get("/api/auth/status").json()
     assert status == {"required": True, "configured": True}
 
-    assert client.post("/api/auth/login", json={"password": "wrong"}).status_code == 401
-    login = client.post("/api/auth/login", json={"password": "test-pass"})
+    assert client.post("/api/auth/login", json={
+        "username": "root", "password": "wrong"}).status_code == 401
+    assert client.post("/api/auth/login", json={
+        "username": "nobody", "password": auth.DEFAULT_PASSWORD}).status_code == 401
+    login = client.post("/api/auth/login", json={
+        "username": "root", "password": auth.DEFAULT_PASSWORD})
     assert login.status_code == 200
     body = login.json()
     assert body["required"] is True and body["token"] and body["expiresAt"]
@@ -32,7 +34,8 @@ def test_write_requires_token(client, auth_on):
     assert client.post("/api/rooms", json=_room_body()).status_code == 401
     assert client.get("/api/rooms").status_code == 200
 
-    token = client.post("/api/auth/login", json={"password": "test-pass"}).json()["token"]
+    token = client.post("/api/auth/login", json={
+        "username": "root", "password": auth.DEFAULT_PASSWORD}).json()["token"]
     headers = {"Authorization": f"Bearer {token}"}
     created = client.post("/api/rooms", json=_room_body(), headers=headers)
     assert created.status_code == 201

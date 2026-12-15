@@ -65,7 +65,7 @@
 - 设备：统一驱动接口 + 内置模拟器（19 类、40 台），后续可替换为真实驱动
 - 部署：本机双进程启动脚本，不使用 Docker
 
-平面图交互：点击平面图标题栏或房间标题旁的“3D 沙盘”，进入整个户型的 Three.js 立体场景；9 个房间、墙体、家具和可控设备一次呈现，点击房间或设备可联动右侧控制面板。温湿度、人体、光照、烟感等纯数据传感器不生成 3D 实体；拖动旋转、滚轮缩放、右键平移，按 Esc 或“退出 3D”返回平面图。2D 与 3D 共用同一份房间、家具与设备数据，状态经 WebSocket 同步。
+平面图交互：点击平面图标题栏或房间标题旁的“3D 沙盘”，进入整个户型的 Three.js 立体场景；9 个房间、墙体、家具和可控设备一次呈现，点击房间或设备可联动右侧控制面板。设备以可识别的实体模型呈现（灯、空调、冰箱、洗衣机、洗碗机、门锁等），模型来源为 Kenney 与 Poly Pizza，逐项署名见 [web/public/models/ATTRIBUTION.md](web/public/models/ATTRIBUTION.md)。温湿度、人体、光照、烟感等纯数据传感器不生成 3D 实体；拖动旋转、滚轮缩放、右键平移，按 Esc 或“退出 3D”返回平面图。2D 与 3D 共用同一份房间、家具与设备数据，状态经 WebSocket 同步。
 
 空间管理：点击顶栏“空间管理”打开弹层，可新增矩形房间（自动生成墙段，拒绝与现有房间重叠）、重命名与删除房间；按设备类型新增设备、改名与换房（换房自动解绑旧房间家具）、删除设备；维护家具类型的名称与默认尺寸，删除前检查引用。房间删除、类型删除均带引用约束，避免产生悬空数据。
 
@@ -77,13 +77,13 @@
 
 场景可解释性：场景响应返回 `decision`（季节、室内外温度、湿度、目标温度、依据），执行明细顶部展示“当前…→目标…，因为…”；空调设备面板展示最近一次温控决策。
 
-登录与鉴权：默认开启单用户口令登录，成功后签发 8 小时 HMAC 令牌；写接口统一要求 Bearer 令牌，WebSocket 通过 `?token=` 校验，读接口开放。口令与密钥只从环境变量读取，配置见 `.env.example`。
+登录与鉴权：默认开启账号密码登录，首次建库自动创建演示账号 `root` / `123456`（PBKDF2 哈希存库）；登录成功后签发 8 小时 HMAC 令牌，写接口统一要求 Bearer 令牌，WebSocket 通过 `?token=` 校验，读接口开放。令牌密钥从 `SMART_HOME_SECRET` 读取，未设置时每次启动随机生成。
 
 导入导出：“空间管理 → 导入导出”支持 JSON 全量快照与固定表头 CSV；导入先全量校验（行号 + 字段），失败不修改数据库，成功后单事务写入并刷新平面图。
 
 界面与主题（P52）：顶部房间标签优先切换空间，场景卡片、平面图与控制面板形成“空间 → 场景 → 设备”的主线；支持明亮/暗色主题切换并记忆到本地，动效遵循 `prefers-reduced-motion`；1366×768 下控制面板收为底部抽屉，平面图自动适应可视高度，无横向滚动。
 
-第三方许可：3D 沙盘使用 [three.js](https://threejs.org/)（MIT License）。
+第三方许可：3D 沙盘使用 [three.js](https://threejs.org/)（MIT License）；设备模型来自 [Kenney Furniture Kit](https://kenney.nl/assets/furniture-kit)（CC0 1.0）与 [Poly Pizza](https://poly.pizza/)（CC0 1.0 / CC-BY 3.0），逐项署名见 `web/public/models/ATTRIBUTION.md`。
 
 ## 关键接口（契约冻结后以 `shared/contracts/` 为准）
 
@@ -122,7 +122,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start.ps1
 bash scripts/start.sh
 ```
 
-首次运行若未配置口令，脚本会生成随机口令并保存到 `.local/admin_password.txt`，页面登录使用该口令。也可复制 `.env.example` 为 `.env` 自定义 `SMART_HOME_PASSWORD` / `SMART_HOME_PASSWORD_HASH`、`SMART_HOME_SECRET`、`SMART_HOME_AUTH` 与 `SMART_HOME_CORS`。
+首次启动会自动创建演示账号 `root` / `123456`（口令以 PBKDF2 哈希存入 SQLite，不在代码或环境变量中保存明文）。登录页输入账号密码即可；也可复制 `.env.example` 为 `.env` 设置 `SMART_HOME_SECRET`、`SMART_HOME_AUTH` 与 `SMART_HOME_CORS`。
 
 手动排障：
 
@@ -137,10 +137,10 @@ cd web && npm install && npm run dev    # http://localhost:5173
 
 ```bash
 cd server
-python -m pytest -q    # 55 个用例：策略、控制、鉴权、配置、导入导出、REST、资产 CRUD、幂等、几何约束、历史与离线恢复
+python -m pytest -q    # 56 个用例：策略、控制、鉴权、配置、导入导出、REST、资产 CRUD、幂等、几何约束、历史与离线恢复
 ```
 
-最近一次结果：`55 passed`（Gate 1/2 累计回归，约 5.6 s）。回家场景 23 条命令全部成功，单条平均约 30 ms。
+最近一次结果：`56 passed`（Gate 1/2 累计回归，约 6.5 s）。回家场景 23 条命令全部成功，单条平均约 30 ms。
 
 压测数据：`python scripts/perf_seed.py` 生成 100 台设备、50 件家具的独立数据库 `.local/perf.db`。浏览器 `?perf=1` 显示实时 FPS、首屏与 DCL；实测 100 设备/50 家具下拖拽 FPS 约 200、首屏约 84–92 ms，960×632 视口无水平溢出（窄于 1366×768 验收尺寸）。
 

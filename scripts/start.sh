@@ -23,19 +23,13 @@ if [ -f "$ROOT/.env" ]; then
   set +a
 fi
 
-if [ -z "${SMART_HOME_PASSWORD:-}" ] && [ -z "${SMART_HOME_PASSWORD_HASH:-}" ]; then
-  mkdir -p "$ROOT/.local"
-  SMART_HOME_PASSWORD="$($PYTHON -c 'import secrets; print(secrets.token_urlsafe(9))')"
-  export SMART_HOME_PASSWORD
-  printf '%s' "$SMART_HOME_PASSWORD" > "$ROOT/.local/admin_password.txt"
-  echo "已生成本机演示口令，保存在 .local/admin_password.txt"
-fi
 if [ -z "${SMART_HOME_SECRET:-}" ]; then
   SMART_HOME_SECRET="$($PYTHON -c 'import secrets; print(secrets.token_hex(32))')"
   export SMART_HOME_SECRET
 fi
 export SMART_HOME_AUTH="${SMART_HOME_AUTH:-on}"
 export SMART_HOME_SAMPLER="${SMART_HOME_SAMPLER:-on}"
+echo "登录账号：root / 123456（首次建库自动创建）"
 
 if "$PYTHON" - "$PORT" <<'PY'
 import socket, sys

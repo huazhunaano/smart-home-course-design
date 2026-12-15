@@ -8,6 +8,7 @@ type Props = {
 };
 
 export function LoginScreen({ configured, onSuccess }: Props) {
+  const [username, setUsername] = useState("root");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -17,7 +18,7 @@ export function LoginScreen({ configured, onSuccess }: Props) {
     setBusy(true);
     setError("");
     try {
-      const res = await api.login(password);
+      const res = await api.login(username.trim(), password);
       if (res.token) setToken(res.token);
       onSuccess();
     } catch (err: any) {
@@ -32,18 +33,22 @@ export function LoginScreen({ configured, onSuccess }: Props) {
       <form className="login-card" onSubmit={submit}>
         <div className="logo">⌂</div>
         <h1>智能家居控制台</h1>
-        <p className="hint">第 18 组 · 请输入演示口令</p>
+        <p className="hint">第 18 组 · 请使用账号密码登录</p>
         {!configured && (
-          <p className="error">服务端尚未配置口令，请设置 SMART_HOME_PASSWORD 或 SMART_HOME_PASSWORD_HASH。</p>
+          <p className="error">服务端尚未创建登录账号，请先初始化数据库。</p>
         )}
-        <input type="password" value={password} autoFocus
+        <input type="text" value={username} autoFocus autoComplete="username"
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="账号" disabled={busy || !configured} />
+        <input type="password" value={password} autoComplete="current-password"
           onChange={(e) => setPassword(e.target.value)}
-          placeholder="登录口令" disabled={busy || !configured} />
+          placeholder="密码" disabled={busy || !configured} />
         {error && <p className="error">{error}</p>}
-        <button className="btn" type="submit" disabled={busy || !password || !configured}>
+        <button className="btn" type="submit"
+          disabled={busy || !username.trim() || !password || !configured}>
           {busy ? "正在登录…" : "登录"}
         </button>
-        <p className="hint">令牌保存在 sessionStorage，8 小时后自动过期。</p>
+        <p className="hint">演示账号 root，密码 123456；令牌保存在 sessionStorage，8 小时后自动过期。</p>
       </form>
     </div>
   );

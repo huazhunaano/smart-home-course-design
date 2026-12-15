@@ -93,9 +93,9 @@ export const api = {
     ),
 
   authStatus: () => req<{ required: boolean; configured: boolean }>("/api/auth/status"),
-  login: (password: string) =>
+  login: (username: string, password: string) =>
     req<{ required: boolean; token: string | null; expiresAt: number | null }>(
-      "/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
+      "/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
 
   config: () => req<{ config: AppConfig }>("/api/config"),
   updateConfig: (patch: Partial<AppConfig>) =>
