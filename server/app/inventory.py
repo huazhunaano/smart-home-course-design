@@ -375,6 +375,25 @@ class InventoryService:
             raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
         return room
 
+    def _infer_parent(self, room: dict) -> dict | None:
+        """兼容旧数据：没有 parent_id 的扣出房间，按“外框包含 + 共享墙”推断父房间。"""
+        child = Polygon(room["polygon"])
+        cb = child.bounds
+        candidates: list[dict] = []
+        for other in self.repo.list_rooms():
+            if other["id"] == room["id"]:
+                continue
+            shape = Polygon(other["polygon"])
+            ob = shape.bounds
+            if not (ob[0] - 1 <= cb[0] and ob[1] - 1 <= cb[1]
+                    and ob[2] + 1 >= cb[2] and ob[3] + 1 >= cb[3]):
+                continue
+            if shape.boundary.intersection(child.boundary).length < CARVE_SHARED_MIN:
+                continue
+            if _merge_parent(other["polygon"], room["polygon"]):
+                candidates.append(other)
+        return candidates[0] if len(candidates) == 1 else None
+
     def delete_room(self, room_id: str) -> dict:
         room = self.repo.get_room(room_id)
         if room is None:
@@ -389,6 +408,8 @@ class InventoryService:
             )
         parent_id = room.get("parentId")
         parent = self.repo.get_room(parent_id) if parent_id else None
+        if parent is None:
+            parent = self._infer_parent(room)
         merged = _merge_parent(parent["polygon"], room["polygon"]) if parent else None
         if merged:
             self.repo.delete_room_merging(
