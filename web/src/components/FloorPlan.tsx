@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import type { Device, Furniture, FurnitureType, Room } from "../types";
+import type { Device, Furniture, FurnitureType, Opening, Room } from "../types";
 import { bbox, centroid, devicePositions } from "../layout";
 import { DeviceIcon } from "./icons";
+import { FurnitureGlyph } from "./FurnitureGlyph";
 
 type Props = {
   rooms: Room[];
   furniture: Furniture[];
   types: FurnitureType[];
   devices: Device[];
+  openings?: Opening[];
   selectedRoom: string;
   selectedDevice: string | null;
   selectedFurniture: string | null;
@@ -39,6 +41,57 @@ function wallsOf(room: Room): number[][] {
         const q = room.polygon[(i + 1) % room.polygon.length];
         return [p[0], p[1], q[0], q[1]];
       });
+}
+
+/** 平面图门窗：门画门扇与开启弧线，窗画双线窗框。 */
+function OpeningGlyph({ item, room }: { item: Opening; room: Room }) {
+  const dx = item.x2 - item.x1;
+  const dy = item.y2 - item.y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const [cx, cy] = centroid(room.polygon);
+  let nx = -uy;
+  let ny = ux;
+  if ((cx - item.x1) * nx + (cy - item.y1) * ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  if (item.kind === "window") {
+    const off = 4;
+    return (
+      <g pointerEvents="none">
+        <line x1={item.x1} y1={item.y1} x2={item.x2} y2={item.y2}
+          stroke="var(--plan-bg)" strokeWidth={8} strokeLinecap="butt" />
+        <line x1={item.x1} y1={item.y1} x2={item.x2} y2={item.y2}
+          stroke="var(--window-stroke)" strokeWidth={5} strokeLinecap="butt" />
+        <line x1={item.x1} y1={item.y1} x2={item.x2} y2={item.y2}
+          stroke="var(--card)" strokeWidth={2} strokeLinecap="butt" />
+        <line x1={item.x1 + nx * off} y1={item.y1 + ny * off}
+          x2={item.x2 + nx * off} y2={item.y2 + ny * off}
+          stroke="var(--window-stroke)" strokeWidth={1.2} opacity={0.75} />
+        <line x1={item.x1 - nx * off} y1={item.y1 - ny * off}
+          x2={item.x2 - nx * off} y2={item.y2 - ny * off}
+          stroke="var(--window-stroke)" strokeWidth={1.2} opacity={0.75} />
+      </g>
+    );
+  }
+  const side = item.swing < 0 ? -1 : 1;
+  const openX = item.x1 + nx * len * side;
+  const openY = item.y1 + ny * len * side;
+  return (
+    <g pointerEvents="none">
+      <line x1={item.x1} y1={item.y1} x2={item.x2} y2={item.y2}
+        stroke="var(--plan-bg)" strokeWidth={8} strokeLinecap="butt" />
+      <line x1={item.x1} y1={item.y1} x2={openX} y2={openY}
+        stroke="var(--door-stroke)" strokeWidth={2.4} strokeLinecap="round" />
+      <path
+        d={`M ${item.x2} ${item.y2} A ${len} ${len} 0 0 ${side > 0 ? 1 : 0} ${openX} ${openY}`}
+        fill="none" stroke="var(--door-stroke)" strokeWidth={1.2} strokeDasharray="4 3" opacity={0.75}
+      />
+      <circle cx={item.x1} cy={item.y1} r={2.6} fill="var(--door-stroke)" />
+    </g>
+  );
 }
 
 function projectToSegment(px: number, py: number, w: number[]): Pt {
@@ -394,6 +447,11 @@ export function FloorPlan(props: Props) {
               </g>
             ))}
 
+          {(props.openings ?? []).map((item) => {
+            const room = rooms.find((r) => r.id === item.roomId);
+            return room ? <OpeningGlyph key={item.id} item={item} room={room} /> : null;
+          })}
+
           {drawing && points.length > 0 && (
             <g pointerEvents="none">
               <polyline
@@ -469,15 +527,23 @@ export function FloorPlan(props: Props) {
                   y={p.y}
                   width={w}
                   height={h}
-                  rx={6}
+                  rx={8}
                   fill={active ? "var(--furniture-active)" : "var(--furniture-fill)"}
                   stroke={active ? "var(--accent)" : "var(--furniture-stroke)"}
-                  strokeWidth={active ? 3 : 1.5}
+                  strokeWidth={active ? 2.6 : 1.3}
                 />
+                <g transform={`translate(${p.x}, ${p.y})`}>
+                  <FurnitureGlyph typeId={f.typeId} w={w} h={h} active={active} />
+                </g>
                 {(active || hoverFurniture === f.id) && (
-                  <text x={cx} y={cy + 4} textAnchor="middle" className="furniture-label">
-                    {f.name}
-                  </text>
+                  <g>
+                    <rect x={cx - Math.min(70, Math.max(36, f.name.length * 8))}
+                      y={p.y + h + 4} width={Math.min(140, Math.max(72, f.name.length * 16))}
+                      height={24} rx={7} fill="var(--tooltip-bg)" opacity={0.96} />
+                    <text x={cx} y={p.y + h + 20} textAnchor="middle" className="furniture-label">
+                      {f.name}
+                    </text>
+                  </g>
                 )}
               </g>
             );
@@ -508,19 +574,37 @@ export function FloorPlan(props: Props) {
                   <circle cx={x} cy={y} r={26} fill="none" stroke="var(--accent)"
                     strokeWidth="2" strokeDasharray="4 3" />
                 )}
-                <circle
-                  cx={x}
-                  cy={y}
-                  r={active ? 22 : 18}
-                  fill={offline ? "var(--device-offline-bg)" : on ? "var(--accent)" : "var(--card)"}
-                  stroke={offline ? "var(--offline)" : active ? "var(--accent-strong)" : on ? "var(--accent)" : "var(--line-strong)"}
-                  strokeWidth={active ? 4 : 1.6}
-                  strokeDasharray={offline ? "3 3" : undefined}
-                />
-                <g transform={`translate(${x - 11},${y - 11})`}
-                   className={offline ? "glyph offline" : on ? "glyph on" : "glyph"}>
-                  <DeviceIcon type={d.type} size={22} />
-                </g>
+                {d.type === "curtain" ? (
+                  <g>
+                    <rect x={x - 34} y={y - 14} width={68} height={28} rx={9}
+                      fill={offline ? "var(--device-offline-bg)" : on ? "var(--accent-soft)" : "var(--card)"}
+                      stroke={offline ? "var(--offline)" : active ? "var(--accent-strong)" : on ? "var(--accent)" : "var(--line-strong)"}
+                      strokeWidth={active ? 3.4 : 1.6}
+                      strokeDasharray={offline ? "3 3" : undefined}
+                    />
+                    <path
+                      d={`M ${x - 24} ${y - 7} q 6 7 0 14 q 6 -7 0 -14 M ${x - 8} ${y - 7} q 6 7 0 14 q 6 -7 0 -14 M ${x + 8} ${y - 7} q 6 7 0 14 q 6 -7 0 -14 M ${x + 24} ${y - 7} q 6 7 0 14 q 6 -7 0 -14`}
+                      fill="none" stroke={on ? "var(--accent)" : "var(--sub)"}
+                      strokeWidth={1.8} strokeLinecap="round"
+                    />
+                  </g>
+                ) : (
+                  <>
+                    <circle
+                      cx={x}
+                      cy={y}
+                      r={active ? 22 : 18}
+                      fill={offline ? "var(--device-offline-bg)" : on ? "var(--accent)" : "var(--card)"}
+                      stroke={offline ? "var(--offline)" : active ? "var(--accent-strong)" : on ? "var(--accent)" : "var(--line-strong)"}
+                      strokeWidth={active ? 4 : 1.6}
+                      strokeDasharray={offline ? "3 3" : undefined}
+                    />
+                    <g transform={`translate(${x - 11},${y - 11})`}
+                       className={offline ? "glyph offline" : on ? "glyph on" : "glyph"}>
+                      <DeviceIcon type={d.type} size={22} />
+                    </g>
+                  </>
+                )}
                 {offline && (
                   <text x={x} y={y + 32} textAnchor="middle" className="offline-tag">离线</text>
                 )}

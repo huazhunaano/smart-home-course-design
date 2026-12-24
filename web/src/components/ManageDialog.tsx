@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
-import type { Device, DeviceType, Furniture, FurnitureType, Room } from "../types";
+import type { Device, DeviceType, Floor, Furniture, FurnitureType, Room } from "../types";
 import { FurnitureTypeThumb } from "./FurnitureTypeThumb";
 
 type Props = {
@@ -9,6 +9,7 @@ type Props = {
   furniture: Furniture[];
   furnitureTypes: FurnitureType[];
   deviceTypes: DeviceType[];
+  floors?: Floor[];
   onClose: () => void;
   onChanged: () => Promise<void>;
   notify: (text: string, bad?: boolean) => void;
@@ -24,6 +25,7 @@ export function ManageDialog(props: Props) {
   const [busy, setBusy] = useState(false);
 
   const [roomName, setRoomName] = useState("");
+  const [roomFloor, setRoomFloor] = useState(props.floors?.[0]?.id ?? "F1");
   const [shape, setShape] = useState({ x: 20, y: 660, w: 360, h: 130 });
 
   const [devRoom, setDevRoom] = useState(rooms[0]?.id ?? "");
@@ -73,8 +75,23 @@ export function ManageDialog(props: Props) {
     const w = clamp(Math.round(shape.w), 60, 1200 - x);
     const h = clamp(Math.round(shape.h), 60, 800 - y);
     const polygon = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-    await run(() => api.addRoom({ name, polygon }), `已新增房间「${name}」`);
+    await run(() => api.addRoom({ name, polygon, floorId: roomFloor }), `已新增房间「${name}」`);
     setRoomName("");
+  };
+
+  const downloadCsv = async (kind: "furniture" | "devices") => {
+    try {
+      const text = await api.exportCsv(kind);
+      const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${kind}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    }
   };
 
   const renameRoom = (room: Room, value: string) => {
@@ -262,6 +279,14 @@ export function ManageDialog(props: Props) {
                   深
                   <input type="number" value={shape.h} onChange={(e) => setShape({ ...shape, h: Number(e.target.value) })} />
                 </label>
+                {props.floors && props.floors.length > 0 && (
+                  <label>
+                    楼层
+                    <select value={roomFloor} onChange={(e) => setRoomFloor(e.target.value)}>
+                      {props.floors.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                    </select>
+                  </label>
+                )}
                 <button className="btn" disabled={busy} onClick={addRoom}>新增矩形房间</button>
               </div>
               <p className="hint">新增房间按矩形生成，墙体默认沿四条边生成；坐标单位为厘米，画布 1200 × 800。</p>
@@ -349,8 +374,8 @@ export function ManageDialog(props: Props) {
               <h3 className="settings-title">CSV 表格</h3>
               <p className="hint">固定表头；家具为 id,roomId,typeId,name,x,y,rotation,deviceId，设备为 id,roomId,name,type,driver。</p>
               <div className="furniture-actions">
-                <a className="btn" href="/api/export/furniture.csv" download>导出家具 CSV</a>
-                <a className="btn" href="/api/export/devices.csv" download>导出设备 CSV</a>
+                <button className="btn" onClick={() => void downloadCsv("furniture")}>导出家具 CSV</button>
+                <button className="btn" onClick={() => void downloadCsv("devices")}>导出设备 CSV</button>
               </div>
               <div className="manage-form">
                 <label>
