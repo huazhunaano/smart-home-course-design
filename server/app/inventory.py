@@ -300,12 +300,16 @@ class InventoryService:
             raise DomainError("ROOM_NAME_EXISTS", f"房间名称「{name}」已存在", 409)
         polygon = _polygon(data.get("polygon"))
         self._ensure_no_overlap(polygon)
+        floor_id = data.get("floorId") or "F1"
+        if self.repo.get_floor(floor_id) is None:
+            raise DomainError("FLOOR_NOT_FOUND", "楼层不存在", 404)
         room = {
             "id": self.repo.next_room_id(),
             "name": name,
             "polygon": polygon,
             "walls": _walls(data.get("walls"), polygon),
             "sort": int(data.get("sort") or self.repo.next_room_sort()),
+            "floorId": floor_id,
         }
         return self.repo.create_room(room)
 
@@ -343,6 +347,7 @@ class InventoryService:
             "walls": _walls(None, child_polygon),
             "sort": self.repo.next_room_sort(),
             "parentId": room_id,
+            "floorId": parent.get("floorId") or "F1",
         }
         self.repo.carve_room(
             room_id,
@@ -370,6 +375,10 @@ class InventoryService:
             patch["walls"] = _walls(data["walls"], polygon)
         if "sort" in data and data["sort"] is not None:
             patch["sort"] = int(data["sort"])
+        if "floorId" in data and data["floorId"]:
+            if self.repo.get_floor(data["floorId"]) is None:
+                raise DomainError("FLOOR_NOT_FOUND", "楼层不存在", 404)
+            patch["floorId"] = data["floorId"]
         room = self.repo.update_room(room_id, patch)
         if room is None:
             raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
@@ -418,6 +427,114 @@ class InventoryService:
         else:
             self.repo.delete_room(room_id)
         return {"roomId": room_id, "mergedInto": parent["id"] if merged else None}
+
+    # ---------- 楼层与门窗 ----------
+    def create_floor(self, data: dict) -> dict:
+        name = _name(data.get("name"), "楼层名称")
+        floors = self.repo.list_floors()
+        floor_id = data.get("id")
+        if not floor_id:
+            nums = [int(f["id"][1:]) for f in floors
+                    if f["id"].startswith("F") and f["id"][1:].isdigit()]
+            floor_id = f"F{max(nums, default=0) + 1}"
+        if not isinstance(floor_id, str) or not re.match(r"^F[0-9]{1,3}$", floor_id):
+            raise DomainError("INVALID_FLOOR_ID", "楼层 ID 应为 F1、F2 这类格式", 400)
+        if self.repo.get_floor(floor_id) is not None:
+            raise DomainError("FLOOR_EXISTS", f"楼层「{floor_id}」已存在", 409)
+        sort = data.get("sort")
+        if sort is None:
+            sort = max([int(f["sort"]) for f in floors] or [0]) + 1
+        elevation = _number(data.get("elevation", 0))
+        return self.repo.add_floor({"id": floor_id, "name": name,
+                                    "sort": int(sort), "elevation": elevation})
+
+    def update_floor(self, floor_id: str, data: dict) -> dict:
+        patch: dict = {}
+        if "name" in data:
+            patch["name"] = _name(data["name"], "楼层名称")
+        if "sort" in data and data["sort"] is not None:
+            patch["sort"] = int(data["sort"])
+        if "elevation" in data and data["elevation"] is not None:
+            patch["elevation"] = _number(data["elevation"])
+        item = self.repo.update_floor(floor_id, patch)
+        if item is None:
+            raise DomainError("FLOOR_NOT_FOUND", "楼层不存在", 404)
+        return item
+
+    def delete_floor(self, floor_id: str) -> dict:
+        if self.repo.get_floor(floor_id) is None:
+            raise DomainError("FLOOR_NOT_FOUND", "楼层不存在", 404)
+        count = self.repo.floor_usage(floor_id)
+        if count:
+            raise DomainError("FLOOR_NOT_EMPTY", f"楼层仍有 {count} 个房间，不能删除", 409)
+        self.repo.delete_floor(floor_id)
+        return {"floorId": floor_id}
+
+    def list_openings(self, room_id: str | None = None) -> list[dict]:
+        return self.repo.list_openings(room_id)
+
+    def _validate_opening(self, data: dict) -> dict:
+        room_id = data.get("roomId")
+        if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
+            raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
+        kind = data.get("kind")
+        if kind not in ("door", "window"):
+            raise DomainError("INVALID_OPENING", "门窗类型只能是 door 或 window", 400)
+        x1, y1 = _number(data.get("x1")), _number(data.get("y1"))
+        x2, y2 = _number(data.get("x2")), _number(data.get("y2"))
+        if not (0 <= x1 <= CANVAS_W and 0 <= x2 <= CANVAS_W
+                and 0 <= y1 <= CANVAS_H and 0 <= y2 <= CANVAS_H):
+            raise DomainError("INVALID_GEOMETRY", "门窗坐标超出画布范围", 400)
+        if math.hypot(x2 - x1, y2 - y1) < 10:
+            raise DomainError("INVALID_GEOMETRY", "门窗宽度过小", 400)
+        swing = int(data.get("swing", 1))
+        if swing not in (-1, 1):
+            raise DomainError("INVALID_OPENING", "swing 只能是 1 或 -1", 400)
+        return {"roomId": room_id, "kind": kind, "x1": x1, "y1": y1,
+                "x2": x2, "y2": y2, "swing": swing}
+
+    def create_opening(self, data: dict) -> dict:
+        item = self._validate_opening(data)
+        oid = data.get("id") or f"{'d' if item['kind'] == 'door' else 'w'}{uuid.uuid4().hex[:8]}"
+        if self.repo.get_opening(oid) is not None:
+            raise DomainError("OPENING_EXISTS", f"门窗 ID「{oid}」已存在", 409)
+        return self.repo.add_opening({"id": oid, **item})
+
+    def update_opening(self, opening_id: str, data: dict) -> dict:
+        current = self.repo.get_opening(opening_id)
+        if current is None:
+            raise DomainError("OPENING_NOT_FOUND", "门窗不存在", 404)
+        merged = {**current, **{k: v for k, v in data.items() if v is not None}}
+        item = self._validate_opening(merged)
+        updated = self.repo.update_opening(opening_id, item)
+        if updated is None:
+            raise DomainError("OPENING_NOT_FOUND", "门窗不存在", 404)
+        return updated
+
+    def delete_opening(self, opening_id: str) -> dict:
+        if not self.repo.delete_opening(opening_id):
+            raise DomainError("OPENING_NOT_FOUND", "门窗不存在", 404)
+        return {"openingId": opening_id}
+
+    def apply_realistic_template(self) -> dict:
+        template = catalog.REALISTIC_TEMPLATE
+        rooms = template["rooms"]
+        openings = template["openings"]
+        furniture = template["furniture"]
+        types = {t["id"]: t for t in self.repo.furniture_types()}
+        rooms_by_id = {r["id"]: r for r in self.repo.list_rooms()}
+        for item in rooms:
+            if item["id"] not in rooms_by_id:
+                raise DomainError("TEMPLATE_ROOM_MISSING", f"缺少房间 {item['id']}，无法应用模板", 409)
+        for row in furniture:
+            ftype = types.get(row[2])
+            room = next((r for r in rooms if r["id"] == row[1]), None)
+            if ftype is None or room is None:
+                continue
+            if not _furniture_fits(row[4], row[5], ftype["w"], ftype["h"],
+                                   row[6], room["polygon"]):
+                raise DomainError("TEMPLATE_INVALID", f"模板家具 {row[0]} 超出房间", 500)
+        return self.repo.apply_template(rooms, openings, furniture)
 
     # ---------- 设备 ----------
     @staticmethod

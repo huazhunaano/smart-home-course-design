@@ -593,3 +593,96 @@ def test_export_import_preserves_device_position(client):
 
     assert client.delete(f"/api/devices/{did}").status_code == 200
     assert client.delete(f"/api/rooms/{room['id']}").status_code == 200
+
+
+def test_floors_and_room_floor(client):
+    floors = client.get("/api/floors").json()
+    assert any(f["id"] == "F1" and f["roomCount"] >= 9 for f in floors)
+
+    created = client.post("/api/floors", json={"name": "二层", "elevation": 3.0})
+    assert created.status_code == 201
+    floor = created.json()
+    assert floor["id"] == "F2" and floor["elevation"] == 3.0
+
+    room = client.post("/api/rooms", json={
+        "name": "二层书房", "floorId": "F2",
+        "polygon": [[20, 670], [220, 670], [220, 790], [20, 790]],
+    })
+    assert room.status_code == 201 and room.json()["floorId"] == "F2"
+    room_id = room.json()["id"]
+    on_floor = client.get("/api/rooms", params={"floor_id": "F2"}).json()
+    assert [r["id"] for r in on_floor] == [room_id]
+    assert client.delete(f"/api/floors/{floor['id']}").status_code == 409
+    assert client.delete(f"/api/rooms/{room_id}").status_code == 200
+    assert client.delete(f"/api/floors/{floor['id']}").status_code == 200
+
+
+def test_openings_crud_and_validation(client):
+    items = client.get("/api/openings").json()
+    assert len(items) >= 17 and {i["kind"] for i in items} == {"door", "window"}
+
+    created = client.post("/api/openings", json={
+        "roomId": "R2", "kind": "door", "x1": 500, "y1": 420, "x2": 570, "y2": 420,
+    })
+    assert created.status_code == 201
+    oid = created.json()["id"]
+    patched = client.patch(f"/api/openings/{oid}", json={"swing": -1})
+    assert patched.status_code == 200 and patched.json()["swing"] == -1
+
+    bad_kind = client.post("/api/openings", json={
+        "roomId": "R2", "kind": "gate", "x1": 500, "y1": 420, "x2": 570, "y2": 420,
+    })
+    assert bad_kind.status_code == 400
+    bad_size = client.post("/api/openings", json={
+        "roomId": "R2", "kind": "window", "x1": 500, "y1": 420, "x2": 502, "y2": 420,
+    })
+    assert bad_size.status_code == 400
+    assert client.delete(f"/api/openings/{oid}").status_code == 200
+
+
+def test_realistic_template_and_restore(client):
+    snapshot = client.get("/api/export").json()
+    applied = client.post("/api/floorplans/realistic-template")
+    assert applied.status_code == 200
+    body = applied.json()
+    assert body["rooms"] == 9 and body["furniture"] == 10 and body["openings"] >= 18
+    r2 = next(r for r in client.get("/api/rooms").json() if r["id"] == "R2")
+    assert r2["polygon"] == [[280, 0], [760, 0], [760, 420], [280, 420]]
+    f1 = next(f for f in client.get("/api/furniture").json() if f["id"] == "f1")
+    assert (f1["x"], f1["y"]) == (360, 60)
+
+    restored = client.post("/api/import", json=snapshot)
+    assert restored.status_code == 200
+    r2_back = next(r for r in client.get("/api/rooms").json() if r["id"] == "R2")
+    assert r2_back["polygon"] == [[400, 0], [760, 0], [760, 420], [400, 420]]
+
+
+def test_custom_scene_crud_and_audit(client):
+    body = {
+        "name": "观影模式",
+        "actions": [
+            {"deviceId": "light.living", "capability": "power", "value": True},
+            {"deviceId": "ac.living", "capability": "targetTemp", "value": 24},
+        ],
+    }
+    created = client.put("/api/custom-scenes/watch_demo", json=body)
+    assert created.status_code == 200
+    assert created.json()["name"] == "观影模式"
+    scenes = client.get("/api/scenes").json()
+    assert any(s["id"] == "watch_demo" and s.get("custom") for s in scenes)
+
+    triggered = client.post("/api/scenes/watch_demo/trigger")
+    assert triggered.status_code == 200
+    assert triggered.json()["total"] == 2
+
+    audit = client.get("/api/audit/logs", params={"action": "scene.trigger", "limit": 20}).json()
+    row = next(i for i in audit["items"] if i["targetId"] == "watch_demo")
+    assert row["targetName"] == "观影模式"
+    assert row["detail"]["devices"] and all("power" in d for d in row["detail"]["devices"])
+
+    deleted = client.delete("/api/custom-scenes/watch_demo")
+    assert deleted.status_code == 200
+    assert client.delete("/api/custom-scenes/watch_demo").status_code == 404
+    actions = {i["action"] for i in
+               client.get("/api/audit/logs", params={"q": "watch_demo"}).json()["items"]}
+    assert {"scene.create", "scene.delete"} <= actions
