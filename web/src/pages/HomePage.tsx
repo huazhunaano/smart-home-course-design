@@ -17,16 +17,16 @@ const SCENE_DESC: Record<string, string> = {
   night: "夜灯 · 镜前灯",
 };
 
-function greeting(): string {
+function greetingLine(): string {
   const hour = new Date().getHours();
-  if (hour < 6) return "夜深了";
-  if (hour < 11) return "早上好";
-  if (hour < 14) return "中午好";
-  if (hour < 18) return "下午好";
-  return "晚上好";
+  if (hour < 6) return "夜深了，早点休息";
+  if (hour < 11) return "早上好，今天也元气满满";
+  if (hour < 14) return "中午好，记得按时吃饭";
+  if (hour < 18) return "下午好，欢迎回家";
+  return "晚上好，辛苦了";
 }
 
-export function HomePage({ user, scenes, devices, online, busyScene, onTrigger }: Props) {
+export function HomePage({ scenes, devices, online, busyScene, onTrigger }: Props) {
   const builtIn = scenes.filter((s) => !s.custom);
   const custom = scenes.filter((s) => s.custom);
   const onCount = devices.filter((d) => d.state?.power === true).length;
@@ -35,7 +35,7 @@ export function HomePage({ user, scenes, devices, online, busyScene, onTrigger }
     <div className="home-page">
       <section className="home-hero">
         <span className="home-eyebrow">我的家</span>
-        <h1>{greeting()}，{user?.displayName ?? "欢迎回家"}</h1>
+        <h1>{greetingLine()}</h1>
         <p>今天也为你守着温度、灯光与安心。</p>
         <div className="home-summary">
           <span className={online ? "home-dot online" : "home-dot"} />

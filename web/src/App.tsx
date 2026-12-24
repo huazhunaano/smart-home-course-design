@@ -54,7 +54,6 @@ export default function App() {
   const [openings, setOpenings] = useState<Opening[]>([]);
   const [env, setEnv] = useState<Env>(null);
   const [envHistory, setEnvHistory] = useState<EnvSample[]>([]);
-  const [sceneRun, setSceneRun] = useState<{ sceneName: string; run: SceneRun } | null>(null);
   const [overlay, setOverlay] = useState<{ sceneName: string; run: SceneRun } | null>(null);
   const [busyScene, setBusyScene] = useState<string | null>(null);
   const [retryCommand, setRetryCommand] = useState<CommandReq | null>(null);
@@ -64,7 +63,6 @@ export default function App() {
   const [selectedFurniture, setSelectedFurniture] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState("");
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -203,10 +201,6 @@ export default function App() {
         (d.id === deviceId ? { ...d, state, version, updatedAt: updatedAt ?? d.updatedAt } : d)));
     } else if (msg.type === "command.result" && !msg.data.ok) {
       notify(`命令失败：${msg.data.error}`, true);
-    } else if (msg.type === "scene.progress") {
-      const p = msg.data;
-      setProgress(`场景执行 ${p.done}/${p.total}${p.failed ? `，失败 ${p.failed}` : ""}`);
-      if (p.done === p.total) window.setTimeout(() => setProgress(""), 2600);
     } else if (
       msg.type.startsWith("device.") || msg.type.startsWith("room.") ||
       msg.type.startsWith("furnitureType.") || msg.type.startsWith("furniture.") ||
@@ -262,7 +256,7 @@ export default function App() {
   const onDeleteRoom = async () => {
     if (!selectedRoomData) return;
     const name = selectedRoomData.name;
-    const mergeHint = selectedRoomData.parentId ? "，扣出的区域会并回父房间" : "";
+    const mergeHint = selectedRoomData.parentId ? "，划分出的区域会并回父房间" : "";
     if (!window.confirm(`删除房间「${name}」？房间内不能有设备或家具${mergeHint}。`)) return;
     try {
       const res = await api.deleteRoom(selectedRoomData.id);
@@ -322,10 +316,8 @@ export default function App() {
     }
     setError(null);
     setBusyScene(scene.id);
-    setProgress(`场景 ${scene.name}：执行中`);
     try {
       const res = await api.trigger(scene.id, roomId);
-      setSceneRun({ sceneName: scene.name, run: res });
       setOverlay({ sceneName: scene.name, run: res });
       if (res.results?.length) {
         setDevices((prev) => prev.map((d) => {
@@ -340,7 +332,6 @@ export default function App() {
       notify(String(e.message || e), true);
     } finally {
       setBusyScene(null);
-      setProgress("");
     }
   };
 
@@ -351,7 +342,7 @@ export default function App() {
       setSelectedRoom(result.room.id);
       setSelectedDevice(null);
       setSelectedFurniture(null);
-      notify(`已从「${result.parent.name}」扣出房间「${result.room.name}」`);
+      notify(`已从「${result.parent.name}」划分出房间「${result.room.name}」`);
       return true;
     } catch (e: any) {
       notify(String(e.message || e), true);
@@ -667,9 +658,6 @@ export default function App() {
             view3d={view3d}
             env={env}
             envHistory={envHistory}
-            scenes={scenes}
-            sceneRun={sceneRun}
-            progress={progress}
             theme={theme}
             online={online}
             isAdmin={isAdmin}
@@ -689,8 +677,6 @@ export default function App() {
             onEnter3D={onEnter3D}
             onDeleteRoom={onDeleteRoom}
             onApplyTemplate={onApplyTemplate}
-            onTrigger={(scene) => void onTrigger(scene, selectedRoom)}
-            onCloseSceneRun={() => setSceneRun(null)}
             onCarveRoom={onCarveRoom}
             onMoveFurniture={onMoveFurniture}
             onMoveDevice={onMoveDevice}

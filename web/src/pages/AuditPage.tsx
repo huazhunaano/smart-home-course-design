@@ -16,7 +16,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "device.reconnect": "重连设备",
   "room.create": "新增房间",
   "room.update": "修改房间",
-  "room.carve": "扣出房间",
+  "room.carve": "划分房间",
   "room.delete": "删除房间",
   "furniture.create": "新增家具",
   "furniture.update": "移动/修改家具",

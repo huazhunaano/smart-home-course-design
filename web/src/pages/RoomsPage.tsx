@@ -1,13 +1,11 @@
 import { Suspense, lazy, useMemo, useState } from "react";
 import type {
-  Device, DeviceType, EnvSample, Floor, Furniture, FurnitureType, Opening, Room, Scene, SceneRun,
+  Device, DeviceType, EnvSample, Floor, Furniture, FurnitureType, Opening, Room,
 } from "../types";
 import { DevicePanel } from "../components/DevicePanel";
 import { EnvChart } from "../components/EnvChart";
 import { FloorPlan } from "../components/FloorPlan";
-import { SceneReport } from "../components/SceneReport";
 import { AddDialog } from "../components/AddDialog";
-import { SceneIcon } from "../components/icons";
 
 const Scene3D = lazy(() => import("../components/Scene3D").then((m) => ({ default: m.Scene3D })));
 
@@ -26,9 +24,6 @@ type Props = {
   view3d: boolean;
   env: { temperature: number; humidity: number } | null;
   envHistory: EnvSample[];
-  scenes: Scene[];
-  sceneRun: { sceneName: string; run: SceneRun } | null;
-  progress: string;
   theme: string;
   online: boolean;
   isAdmin: boolean;
@@ -48,8 +43,6 @@ type Props = {
   onEnter3D: () => void;
   onDeleteRoom: () => void;
   onApplyTemplate: () => void;
-  onTrigger: (scene: Scene) => void;
-  onCloseSceneRun: () => void;
   onCarveRoom: (parentId: string, name: string, polygon: number[][]) => Promise<boolean>;
   onMoveFurniture: (id: string, x: number, y: number) => void;
   onMoveDevice: (id: string, x: number, y: number) => void;
@@ -72,7 +65,7 @@ export function RoomsPage(props: Props) {
   const {
     allRooms, devices, furniture, types, deviceTypes, openings, floors,
     selectedFloor, selectedRoom, selectedDevice, selectedFurniture, view3d,
-    env, envHistory, scenes, sceneRun, progress, theme, online, isAdmin,
+    env, envHistory, theme, online, isAdmin,
     pending, error, canRetry, query, typeFilter, searching, matchedIds,
   } = props;
   const [addOpen, setAddOpen] = useState(false);
@@ -228,28 +221,6 @@ export function RoomsPage(props: Props) {
             </div>
           </section>
 
-          <div className="scene-dock">
-            <div className="scene-dock-head">
-              <span className="eyebrow">快捷场景</span>
-              {progress && <span className="progress-pill">{progress}</span>}
-            </div>
-            <div className="scene-cards">
-              {scenes.map((s) => (
-                <button key={s.id} className={s.enabled ? "scene-card" : "scene-card disabled"}
-                  disabled={!s.enabled} title={s.enabled ? undefined : "该场景已停用"}
-                  onClick={() => props.onTrigger(s)}>
-                  <span className="scene-glyph"><SceneIcon sceneId={s.id} size={20} /></span>
-                  <span className="scene-text"><b>{s.name}</b><em>{s.enabled ? "一键执行" : "已停用"}</em></span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {sceneRun && (
-            <SceneReport sceneName={sceneRun.sceneName} run={sceneRun.run}
-              devices={devices} onClose={props.onCloseSceneRun} />
-          )}
-
           <div className="plan-area">
             {view3d ? (
               <Suspense fallback={<div className="scene3d scene3d-loading">正在载入 3D 沙盘…</div>}>
@@ -326,7 +297,7 @@ export function RoomsPage(props: Props) {
               <div className="metric">
                 <span>全屋开启</span>
                 <b>{allOn}<small> / {devices.length}</small></b>
-                <em>{progress || "实时同步中"}</em>
+                <em>实时同步中</em>
               </div>
               <div className="metric">
                 <span>在线设备</span>

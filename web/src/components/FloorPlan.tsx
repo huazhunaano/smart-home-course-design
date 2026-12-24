@@ -346,15 +346,15 @@ export function FloorPlan(props: Props) {
       <div className="plan-head">
         <span>
           {drawing
-            ? `扣出房间：在「${parentRoom?.name ?? "当前房间"}」内画闭合区域，至少贴住一段墙；双击或点击首点闭合，Esc 取消`
+            ? `划分房间：在「${parentRoom?.name ?? "当前房间"}」内画闭合区域，至少贴住一段墙；双击或点击首点闭合，Esc 取消`
             : "平面图 · 点击房间或设备查看"}
         </span>
         <div className="plan-tools">
           {!drawing && (
             <button className="icon-btn text" onClick={startDrawing}
               disabled={!parentRoom}
-              title={parentRoom ? `从「${parentRoom.name}」扣出一个新房间` : "请先选择一个房间"}>
-              扣出房间
+              title={parentRoom ? `从「${parentRoom.name}」划分出一个新房间` : "请先选择一个房间"}>
+              划分房间
             </button>
           )}
           <button className="icon-btn text strong" onClick={props.onEnter3D}
