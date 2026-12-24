@@ -73,8 +73,9 @@ def validate_snapshot(repo, data: dict) -> dict:
 
     rooms_out: list[dict] = []
     incoming_room_ids = {item.get("id") for item in rooms_in if isinstance(item, dict)}
-    room_polygons = {r["id"]: r["polygon"] for r in repo.list_rooms()
-                     if r["id"] not in incoming_room_ids}
+    existing_rooms = [r for r in repo.list_rooms() if r["id"] not in incoming_room_ids]
+    room_polygons = {r["id"]: r["polygon"] for r in existing_rooms}
+    room_floors = {r["id"]: (r.get("floorId") or "F1") for r in existing_rooms}
     room_ids: set = set()
     for idx, item in enumerate(rooms_in, start=1):
         row = item.get("_row", idx) if isinstance(item, dict) else idx
@@ -98,17 +99,19 @@ def validate_snapshot(repo, data: dict) -> dict:
         except DomainError as exc:
             _err(errors, row, "polygon", exc.message)
             continue
-        overlapping = next((other for other, poly in room_polygons.items()
-                            if other != rid and _polygons_overlap(polygon, poly)), None)
-        if overlapping:
-            _err(errors, row, "polygon", f"房间范围与 {overlapping} 重叠")
-            continue
         floor_id = item.get("floorId") or "F1"
         if floor_id not in floor_ids:
             _err(errors, row, "floorId", f"楼层不存在：{floor_id}")
             continue
+        overlapping = next((other for other, poly in room_polygons.items()
+                            if other != rid and room_floors.get(other, "F1") == floor_id
+                            and _polygons_overlap(polygon, poly)), None)
+        if overlapping:
+            _err(errors, row, "polygon", f"房间范围与 {overlapping} 重叠")
+            continue
         room_ids.add(rid)
         room_polygons[rid] = polygon
+        room_floors[rid] = floor_id
         rooms_out.append({"id": rid, "name": name.strip(), "polygon": polygon,
                           "walls": walls, "sort": int(item.get("sort") or len(room_polygons)),
                           "floorId": floor_id})

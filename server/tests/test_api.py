@@ -5,12 +5,12 @@ def test_health(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["devices"] == 40 and body["rooms"] == 9
+    assert body["devices"] == 64 and body["rooms"] == 16
 
 
 def test_rooms_and_devices(client):
     rooms = client.get("/api/rooms").json()
-    assert len(rooms) == 9
+    assert len(rooms) == 16
     kitchen = client.get("/api/devices", params={"room_id": "R4"}).json()
     assert len(kitchen) == 8
     assert {d["type"] for d in kitchen} >= {"hood", "dishwasher", "ricecooker", "fridge"}
@@ -453,13 +453,13 @@ def test_device_and_furniture_search(client):
 def test_export_import_roundtrip(client):
     snapshot = client.get("/api/export").json()
     assert snapshot["version"] == 2
-    assert len(snapshot["rooms"]) == 9 and len(snapshot["furniture"]) == 10
+    assert len(snapshot["rooms"]) == 16 and len(snapshot["furniture"]) == 20
 
     changed = client.patch("/api/furniture/f1", json={"name": "临时改名"})
     assert changed.status_code == 200
     imported = client.post("/api/import", json=snapshot)
     assert imported.status_code == 200
-    assert imported.json()["furniture"] == 10
+    assert imported.json()["furniture"] == 20
     restored = next(f for f in client.get("/api/furniture").json() if f["id"] == "f1")
     assert restored["name"] == "客厅沙发"
 
@@ -469,18 +469,18 @@ def test_export_import_roundtrip(client):
     assert bad.status_code == 400
     assert bad.json()["detail"]["error"] == "IMPORT_INVALID"
     assert bad.json()["detail"]["details"][0]["row"] == 1
-    assert len(client.get("/api/rooms").json()) == 9
+    assert len(client.get("/api/rooms").json()) == 16
 
 
 def test_csv_export_import(client):
     text = client.get("/api/export/furniture.csv").text
     assert text.lstrip("\ufeff").startswith("id,roomId,typeId,name,x,y,rotation,deviceId")
     imported = client.post("/api/import/csv", json={"kind": "furniture", "content": text})
-    assert imported.status_code == 200 and imported.json()["furniture"] == 10
+    assert imported.status_code == 200 and imported.json()["furniture"] == 20
 
     devices = client.get("/api/export/devices.csv").text
     imported_devices = client.post("/api/import/csv", json={"kind": "devices", "content": devices})
-    assert imported_devices.status_code == 200 and imported_devices.json()["devices"] == 40
+    assert imported_devices.status_code == 200 and imported_devices.json()["devices"] == 64
 
     broken = client.post("/api/import/csv",
                          json={"kind": "furniture", "content": "id,roomId\nf1,R2\n"})
@@ -598,19 +598,20 @@ def test_export_import_preserves_device_position(client):
 def test_floors_and_room_floor(client):
     floors = client.get("/api/floors").json()
     assert any(f["id"] == "F1" and f["roomCount"] >= 9 for f in floors)
+    assert any(f["id"] == "F2" and f["roomCount"] >= 7 for f in floors)
 
-    created = client.post("/api/floors", json={"name": "二层", "elevation": 3.0})
+    created = client.post("/api/floors", json={"name": "三层", "elevation": 6.0})
     assert created.status_code == 201
     floor = created.json()
-    assert floor["id"] == "F2" and floor["elevation"] == 3.0
+    assert floor["id"] == "F3" and floor["elevation"] == 6.0
 
     room = client.post("/api/rooms", json={
-        "name": "二层书房", "floorId": "F2",
+        "name": "三层书房", "floorId": "F3",
         "polygon": [[20, 670], [220, 670], [220, 790], [20, 790]],
     })
-    assert room.status_code == 201 and room.json()["floorId"] == "F2"
+    assert room.status_code == 201 and room.json()["floorId"] == "F3"
     room_id = room.json()["id"]
-    on_floor = client.get("/api/rooms", params={"floor_id": "F2"}).json()
+    on_floor = client.get("/api/rooms", params={"floor_id": "F3"}).json()
     assert [r["id"] for r in on_floor] == [room_id]
     assert client.delete(f"/api/floors/{floor['id']}").status_code == 409
     assert client.delete(f"/api/rooms/{room_id}").status_code == 200
@@ -650,6 +651,10 @@ def test_realistic_template_and_restore(client):
     assert r2["polygon"] == [[280, 0], [760, 0], [760, 420], [280, 420]]
     f1 = next(f for f in client.get("/api/furniture").json() if f["id"] == "f1")
     assert (f1["x"], f1["y"]) == (360, 60)
+    # 应用一层模板不应删除二层房间与家具
+    assert any(r["id"] == "R10" and r.get("floorId") == "F2"
+               for r in client.get("/api/rooms").json())
+    assert any(f["id"] == "f11" for f in client.get("/api/furniture").json())
 
     restored = client.post("/api/import", json=snapshot)
     assert restored.status_code == 200
