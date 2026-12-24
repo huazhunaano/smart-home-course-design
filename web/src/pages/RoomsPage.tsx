@@ -286,64 +286,68 @@ export function RoomsPage(props: Props) {
             )}
           </div>
 
-          <div className="insights">
-            <EnvChart samples={envHistory} roomName={selectedRoomData?.name ?? selectedRoom} />
-            <div className="metrics">
-              <div className="metric">
-                <span>本房间开启</span>
-                <b>{roomOn}<small> / {roomDevices.length}</small></b>
-                <em>{selectedRoomData?.name}</em>
-              </div>
-              <div className="metric">
-                <span>全屋开启</span>
-                <b>{allOn}<small> / {devices.length}</small></b>
-                <em>实时同步中</em>
-              </div>
-              <div className="metric">
-                <span>在线设备</span>
-                <b>{onlineCount}<small> / {devices.length}</small></b>
-                <em>{devices.length - onlineCount ? "存在离线设备" : "全部在线"}</em>
-              </div>
-              <div className="metric">
-                <span>房间家具</span>
-                <b>{roomFurniture.length}<small> 件</small></b>
-                <em>可拖动、旋转与绑定</em>
-              </div>
-            </div>
-          </div>
         </main>
 
         <aside className="inspector open">
           <div className="inspector-head">
             <div>
-              <b>控制面板</b>
+              <b>房间面板</b>
               <span>{currentDevice?.name ?? currentFurniture?.name ?? selectedRoomData?.name ?? "本房间"}</span>
             </div>
           </div>
-          <DevicePanel
-            device={currentDevice}
-            roomDevices={roomDevices}
-            roomFurniture={roomFurniture}
-            rooms={allRooms}
-            furniture={currentFurniture}
-            onSelect={(id) => {
-              if (!id) { props.onSelectDevice(null); return; }
-              props.onSelectDevice(id);
-              props.onSelectFurniture(null);
-              const d = devices.find((x) => x.id === id);
-              if (d) props.onSelectRoom(d.roomId);
-            }}
-            onCommand={props.onCommand}
-            onRetry={props.onRetry}
-            onReconnect={props.onReconnect}
-            canRetry={canRetry}
-            onBindFurniture={props.onBindFurniture}
-            onUpdateFurniture={props.onUpdateFurniture}
-            onRotateFurniture={props.onRotateFurniture}
-            onDeleteFurniture={props.onDeleteFurniture}
-            pending={pending}
-            error={error}
-          />
+          <div className="inspector-scroll">
+            <div className="side-metrics">
+              <div className="metrics">
+                <div className="metric">
+                  <span>本房间开启</span>
+                  <b>{roomOn}<small> / {roomDevices.length}</small></b>
+                  <em>{selectedRoomData?.name}</em>
+                </div>
+                <div className="metric">
+                  <span>全屋开启</span>
+                  <b>{allOn}<small> / {devices.length}</small></b>
+                  <em>实时同步中</em>
+                </div>
+                <div className="metric">
+                  <span>在线设备</span>
+                  <b>{onlineCount}<small> / {devices.length}</small></b>
+                  <em>{devices.length - onlineCount ? "存在离线设备" : "全部在线"}</em>
+                </div>
+                <div className="metric">
+                  <span>房间家具</span>
+                  <b>{roomFurniture.length}<small> 件</small></b>
+                  <em>可拖动、旋转与绑定</em>
+                </div>
+              </div>
+            </div>
+            <DevicePanel
+              device={currentDevice}
+              roomDevices={roomDevices}
+              roomFurniture={roomFurniture}
+              rooms={allRooms}
+              furniture={currentFurniture}
+              onSelect={(id) => {
+                if (!id) { props.onSelectDevice(null); return; }
+                props.onSelectDevice(id);
+                props.onSelectFurniture(null);
+                const d = devices.find((x) => x.id === id);
+                if (d) props.onSelectRoom(d.roomId);
+              }}
+              onCommand={props.onCommand}
+              onRetry={props.onRetry}
+              onReconnect={props.onReconnect}
+              canRetry={canRetry}
+              onBindFurniture={props.onBindFurniture}
+              onUpdateFurniture={props.onUpdateFurniture}
+              onRotateFurniture={props.onRotateFurniture}
+              onDeleteFurniture={props.onDeleteFurniture}
+              pending={pending}
+              error={error}
+            />
+            <div className="side-env">
+              <EnvChart samples={envHistory} roomName={selectedRoomData?.name ?? selectedRoom} />
+            </div>
+          </div>
         </aside>
       </div>
 

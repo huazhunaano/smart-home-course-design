@@ -171,6 +171,7 @@ export function FloorPlan(props: Props) {
     matchedIds, searching } = props;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const finishing = useRef(false);
   const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
   const [hover, setHover] = useState<string | null>(null);
@@ -320,16 +321,20 @@ export function FloorPlan(props: Props) {
   }, [drawing]);
 
   useEffect(() => {
+    const host = wrapRef.current;
     const el = scrollRef.current;
-    if (!el) return;
+    if (!host || !el) return;
     const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return; // 保留浏览器 Ctrl+滚轮缩放页面
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
-      const ratioX = (el.scrollLeft + px) / el.scrollWidth;
-      const ratioY = (el.scrollTop + py) / el.scrollHeight;
-      setScale((prev) => clamp(+(prev * (e.deltaY < 0 ? 1.1 : 0.9)).toFixed(2), 0.5, 2));
+      const ratioX = (el.scrollLeft + px) / Math.max(el.scrollWidth, 1);
+      const ratioY = (el.scrollTop + py) / Math.max(el.scrollHeight, 1);
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      setAutoFit(false);
+      setScale((prev) => clamp(+(prev * factor).toFixed(2), 0.5, 2));
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           el.scrollLeft = ratioX * el.scrollWidth - px;
@@ -337,17 +342,17 @@ export function FloorPlan(props: Props) {
         });
       });
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    host.addEventListener("wheel", onWheel, { passive: false });
+    return () => host.removeEventListener("wheel", onWheel);
   }, []);
 
   return (
-    <div className="plan-wrap">
+    <div className="plan-wrap" ref={wrapRef}>
       <div className="plan-head">
         <span>
           {drawing
             ? `划分房间：在「${parentRoom?.name ?? "当前房间"}」内画闭合区域，至少贴住一段墙；双击或点击首点闭合，Esc 取消`
-            : "平面图 · 点击房间或设备查看"}
+            : "平面图 · 滚轮缩放 · 点击房间或设备查看"}
         </span>
         <div className="plan-tools">
           {!drawing && (
