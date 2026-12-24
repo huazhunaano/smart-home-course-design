@@ -32,23 +32,38 @@ export function LoginScreen({ configured, onSuccess }: Props) {
     <div className="login-wrap">
       <form className="login-card" onSubmit={submit}>
         <div className="logo">⌂</div>
-        <h1>智能家居控制台</h1>
-        <p className="hint">第 18 组 · 请使用账号密码登录</p>
+        <span className="login-eyebrow">第 18 组 · 智能家居</span>
+        <h1>欢迎回家</h1>
+        <p className="hint">登录后即可查看房间、控制设备与执行场景</p>
         {!configured && (
           <p className="error">服务端尚未创建登录账号，请先初始化数据库。</p>
         )}
-        <input type="text" value={username} autoFocus autoComplete="username"
-          onChange={(e) => setUsername(e.target.value)}
-          placeholder="账号" disabled={busy || !configured} />
-        <input type="password" value={password} autoComplete="current-password"
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="密码" disabled={busy || !configured} />
+        <label className="login-field">
+          <span>账号</span>
+          <input type="text" value={username} autoFocus autoComplete="username"
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder="请输入账号" disabled={busy || !configured} />
+        </label>
+        <label className="login-field">
+          <span>密码</span>
+          <input type="password" value={password} autoComplete="current-password"
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="请输入密码" disabled={busy || !configured} />
+        </label>
         {error && <p className="error">{error}</p>}
-        <button className="btn" type="submit"
+        <button className="btn login-submit" type="submit"
           disabled={busy || !username.trim() || !password || !configured}>
-          {busy ? "正在登录…" : "登录"}
+          {busy ? "正在登录…" : "进入我的家"}
         </button>
-        <p className="hint">演示账号 root，密码 123456；令牌保存在 sessionStorage，8 小时后自动过期。</p>
+        <div className="login-demo">
+          <span>演示账号</span>
+          <button type="button" onClick={() => { setUsername("root"); setPassword("123456"); }}>
+            管理员 root / 123456
+          </button>
+          <button type="button" onClick={() => { setUsername("user"); setPassword("123456"); }}>
+            普通用户 user / 123456
+          </button>
+        </div>
       </form>
     </div>
   );
