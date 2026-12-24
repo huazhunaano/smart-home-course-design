@@ -239,19 +239,24 @@ class Repository:
         self._conn.commit()
 
     def _seed_users(self) -> None:
-        """首次运行写入演示账号；已有账号时保持不动。"""
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
-        if row["n"]:
-            return
-        self._conn.execute(
-            "INSERT INTO users(username,password_hash,display_name,created_at,role) VALUES (?,?,?,?,?)",
-            (auth.DEFAULT_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
-             "管理员", now_iso(), "admin"))
-        self._conn.execute(
-            "INSERT INTO users(username,password_hash,display_name,created_at,role) VALUES (?,?,?,?,?)",
-            (auth.DEFAULT_MEMBER_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
-             "普通用户", now_iso(), "user"))
-        self._conn.commit()
+        """补齐演示账号；已有同名账号时保持不动，避免旧库缺少普通用户账号。"""
+        changed = False
+        if self.get_user(auth.DEFAULT_USERNAME) is None:
+            self._conn.execute(
+                "INSERT INTO users(username,password_hash,display_name,created_at,role) "
+                "VALUES (?,?,?,?,?)",
+                (auth.DEFAULT_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
+                 "管理员", now_iso(), "admin"))
+            changed = True
+        if self.get_user(auth.DEFAULT_MEMBER_USERNAME) is None:
+            self._conn.execute(
+                "INSERT INTO users(username,password_hash,display_name,created_at,role) "
+                "VALUES (?,?,?,?,?)",
+                (auth.DEFAULT_MEMBER_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
+                 "普通用户", now_iso(), "user"))
+            changed = True
+        if changed:
+            self._conn.commit()
 
     def _restore_orphan_carves(self) -> None:
         """旧版本扣出的子房间没有 parent_id；若子房间已删除，种子房间会留下缺口。

@@ -686,3 +686,17 @@ def test_custom_scene_crud_and_audit(client):
     actions = {i["action"] for i in
                client.get("/api/audit/logs", params={"q": "watch_demo"}).json()["items"]}
     assert {"scene.create", "scene.delete"} <= actions
+
+
+def test_demo_member_seeded_for_existing_database(tmp_path):
+    from app.repository import Repository
+    db_path = str(tmp_path / "legacy.db")
+    repo = Repository(db_path)
+    repo._conn.execute("DELETE FROM users WHERE username = 'user'")
+    repo._conn.commit()
+    assert repo.get_user("user") is None
+
+    reopened = Repository(db_path)
+    member = reopened.get_user("user")
+    assert member is not None and member["role"] == "user"
+    assert reopened.get_user("root")["role"] == "admin"
