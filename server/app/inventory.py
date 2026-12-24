@@ -274,9 +274,12 @@ class InventoryService:
 
     # ---------- 房间 ----------
     def _ensure_no_overlap(self, polygon: list[list[float]],
-                           exclude_id: str | None = None) -> None:
+                           exclude_id: str | None = None,
+                           floor_id: str = "F1") -> None:
         for existing in self.repo.list_rooms():
             if existing["id"] == exclude_id:
+                continue
+            if (existing.get("floorId") or "F1") != floor_id:
                 continue
             if _polygons_overlap(polygon, existing["polygon"]):
                 raise DomainError("ROOM_OVERLAP",
@@ -299,10 +302,10 @@ class InventoryService:
         if self.repo.room_name_exists(name):
             raise DomainError("ROOM_NAME_EXISTS", f"房间名称「{name}」已存在", 409)
         polygon = _polygon(data.get("polygon"))
-        self._ensure_no_overlap(polygon)
         floor_id = data.get("floorId") or "F1"
         if self.repo.get_floor(floor_id) is None:
             raise DomainError("FLOOR_NOT_FOUND", "楼层不存在", 404)
+        self._ensure_no_overlap(polygon, floor_id=floor_id)
         room = {
             "id": self.repo.next_room_id(),
             "name": name,
@@ -364,20 +367,25 @@ class InventoryService:
             if self.repo.room_name_exists(name, exclude_id=room_id):
                 raise DomainError("ROOM_NAME_EXISTS", f"房间名称「{name}」已存在", 409)
             patch["name"] = name
+        current = self.repo.get_room(room_id)
+        target_floor = data.get("floorId") or current.get("floorId") or "F1"
         if "polygon" in data:
             polygon = _polygon(data["polygon"])
-            self._ensure_no_overlap(polygon, exclude_id=room_id)
+            self._ensure_no_overlap(polygon, exclude_id=room_id, floor_id=target_floor)
             self._ensure_furniture_fits(room_id, polygon)
             patch["polygon"] = polygon
             patch["walls"] = _walls(data.get("walls"), polygon)
         elif "walls" in data:
-            polygon = self.repo.get_room(room_id)["polygon"]
+            polygon = current["polygon"]
             patch["walls"] = _walls(data["walls"], polygon)
         if "sort" in data and data["sort"] is not None:
             patch["sort"] = int(data["sort"])
         if "floorId" in data and data["floorId"]:
             if self.repo.get_floor(data["floorId"]) is None:
                 raise DomainError("FLOOR_NOT_FOUND", "楼层不存在", 404)
+            if data["floorId"] != (current.get("floorId") or "F1"):
+                self._ensure_no_overlap(current["polygon"], exclude_id=room_id,
+                                        floor_id=data["floorId"])
             patch["floorId"] = data["floorId"]
         room = self.repo.update_room(room_id, patch)
         if room is None:
@@ -391,6 +399,8 @@ class InventoryService:
         candidates: list[dict] = []
         for other in self.repo.list_rooms():
             if other["id"] == room["id"]:
+                continue
+            if (other.get("floorId") or "F1") != (room.get("floorId") or "F1"):
                 continue
             shape = Polygon(other["polygon"])
             ob = shape.bounds

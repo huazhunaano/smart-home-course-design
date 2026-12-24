@@ -128,6 +128,7 @@ class Repository:
             self._migrate()
             self._seed_floors()
             self._seed()
+            self._seed_floor_two()
             self._seed_openings()
             self._seed_users()
             self._restore_orphan_carves()
@@ -186,24 +187,58 @@ class Repository:
         self._conn.commit()
 
     def _seed_floors(self) -> None:
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM floors").fetchone()
-        if row["n"]:
+        changed = False
+        for fid, name, sort, elevation in (("F1", "一层", 1, 0.0), ("F2", "二层", 2, 3.0)):
+            if self._conn.execute("SELECT 1 FROM floors WHERE id = ?", (fid,)).fetchone() is None:
+                self._conn.execute(
+                    "INSERT INTO floors(id,name,sort,elevation) VALUES (?,?,?,?)",
+                    (fid, name, sort, elevation))
+                changed = True
+        if changed:
+            self._conn.commit()
+
+    def _seed_floor_two(self) -> None:
+        """为旧数据库与新建库补齐二层房间、设备、家具；已有二层房间时保持不动。"""
+        exists = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM rooms WHERE floor_id = 'F2'").fetchone()["n"]
+        if exists:
             return
-        self._conn.execute(
-            "INSERT INTO floors(id,name,sort,elevation) VALUES (?,?,?,?)",
-            ("F1", "一层", 1, 0.0))
+        for rid, name, polygon, sort in catalog.SECOND_FLOOR_ROOMS:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO rooms(id,name,polygon,walls,sort,floor_id) "
+                "VALUES (?,?,?,?,?,?)",
+                (rid, name, json.dumps(polygon),
+                 json.dumps(catalog.walls_from_polygon(polygon)), sort, "F2"))
+        ts = now_iso()
+        for did, room, name, typ in catalog.SECOND_FLOOR_DEVICES:
+            if self._conn.execute("SELECT 1 FROM devices WHERE id = ?", (did,)).fetchone():
+                continue
+            caps = catalog.TYPE_CAPS[typ]
+            self._conn.execute(
+                "INSERT INTO devices(id,room_id,name,type,capabilities,driver) VALUES (?,?,?,?,?,?)",
+                (did, room, name, typ, json.dumps(caps, ensure_ascii=False), "sim"))
+            state = json.loads(json.dumps(catalog.INITIAL_STATE[typ]))
+            self._conn.execute("INSERT INTO device_states VALUES (?,?,?,?)",
+                               (did, json.dumps(state, ensure_ascii=False), 1, ts))
+            self._conn.execute("INSERT INTO state_logs(device_id,state,source,ts) VALUES (?,?,?,?)",
+                               (did, json.dumps(state, ensure_ascii=False), "seed", ts))
+        for row in catalog.SECOND_FLOOR_FURNITURE:
+            self._conn.execute("INSERT OR IGNORE INTO furniture VALUES (?,?,?,?,?,?,?,?)", row)
+        for room_id, temp, hum in (("R10", 26.5, 54.0), ("R11", 26.0, 53.0)):
+            self._conn.execute(
+                "INSERT INTO env_samples(room_id,temperature,humidity,ts) VALUES (?,?,?,?)",
+                (room_id, temp, hum, ts))
         self._conn.commit()
 
     def _seed_openings(self) -> None:
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM openings").fetchone()
-        if row["n"]:
-            return
         room_ids = {r["id"] for r in self._conn.execute("SELECT id FROM rooms").fetchall()}
-        for oid, room_id, kind, x1, y1, x2, y2, swing in catalog.OPENINGS_SEED:
+        for oid, room_id, kind, x1, y1, x2, y2, swing in (
+                list(catalog.OPENINGS_SEED) + list(catalog.OPENINGS_F2)):
             if room_id not in room_ids:
                 continue
             self._conn.execute(
-                "INSERT INTO openings(id,room_id,kind,x1,y1,x2,y2,swing) VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO openings(id,room_id,kind,x1,y1,x2,y2,swing) "
+                "VALUES (?,?,?,?,?,?,?,?)",
                 (oid, room_id, kind, x1, y1, x2, y2, swing))
         self._conn.commit()
 
@@ -264,11 +299,12 @@ class Repository:
         仅修复 R1–R9 这类内置房间：当前面积小于初始面积、轮廓完全落在初始房间内、
         且没有其他房间占据缺口时，恢复为初始矩形，避免旧数据永久留下凹口。
         """
-        other_rows = self._conn.execute("SELECT id, polygon FROM rooms").fetchall()
+        other_rows = self._conn.execute("SELECT id, polygon, floor_id FROM rooms").fetchall()
         others = []
         for row in other_rows:
             try:
-                others.append((row["id"], ShapePolygon(json.loads(row["polygon"]))))
+                others.append((row["id"], ShapePolygon(json.loads(row["polygon"])),
+                               row["floor_id"] or "F1"))
             except (TypeError, ValueError):
                 continue
         changed = False
@@ -294,8 +330,9 @@ class Repository:
             if not seed_shape.covers(current_shape):
                 continue
             occupied = any(
-                oid != rid and seed_shape.intersection(shape).area > 1
-                for oid, shape in others
+                oid != rid and (floor_id or "F1") == "F1"
+                and seed_shape.intersection(shape).area > 1
+                for oid, shape, floor_id in others
             )
             if occupied:
                 continue
@@ -544,21 +581,24 @@ class Repository:
     def apply_template(self, rooms: list[dict], openings: list[tuple],
                        furniture: list[tuple]) -> dict:
         """应用户型模板：更新房间轮廓、替换门窗与家具，保留设备与账号数据。"""
+        room_ids = [item["id"] for item in rooms]
+        marks = ",".join("?" for _ in room_ids)
         with self.transaction() as c:
             for item in rooms:
                 c.execute(
                     "UPDATE rooms SET name=?, polygon=?, walls=?, floor_id='F1' WHERE id=?",
                     (item["name"], json.dumps(item["polygon"]),
                      json.dumps(catalog.walls_from_polygon(item["polygon"])), item["id"]))
-            c.execute("DELETE FROM openings")
+            c.execute(f"DELETE FROM openings WHERE room_id IN ({marks})", room_ids)
             for row in openings:
                 c.execute(
                     "INSERT INTO openings(id,room_id,kind,x1,y1,x2,y2,swing) VALUES (?,?,?,?,?,?,?,?)",
                     row)
-            c.execute("DELETE FROM furniture")
+            c.execute(f"DELETE FROM furniture WHERE room_id IN ({marks})", room_ids)
             for row in furniture:
                 c.execute("INSERT INTO furniture VALUES (?,?,?,?,?,?,?,?)", row)
-            c.execute("UPDATE devices SET pos_x=NULL, pos_y=NULL, pos_rot=0")
+            c.execute(f"UPDATE devices SET pos_x=NULL, pos_y=NULL, pos_rot=0 "
+                      f"WHERE room_id IN ({marks})", room_ids)
         return {"rooms": len(rooms), "openings": len(openings), "furniture": len(furniture)}
 
     # ---------- 设备 ----------
