@@ -122,6 +122,10 @@ export function devicePositions(
   const map = new Map<string, [number, number]>();
   const counts = new Map<string, number>();
   for (const d of devices) {
+    if (typeof d.x === "number" && typeof d.y === "number") {
+      map.set(d.id, [d.x, d.y]);
+      continue;
+    }
     const bound = furniture.find((f) => f.deviceId === d.id);
     if (bound) {
       const t = typeMap.get(bound.typeId);

@@ -123,6 +123,9 @@ class DeviceIn(BaseModel):
 class DevicePatch(BaseModel):
     name: str | None = None
     roomId: str | None = None
+    x: float | None = None
+    y: float | None = None
+    rotation: float | None = None
 
 
 class FurnitureTypeIn(BaseModel):

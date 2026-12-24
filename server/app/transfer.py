@@ -132,10 +132,17 @@ def validate_snapshot(repo, data: dict) -> dict:
         state = item.get("state") if isinstance(item.get("state"), dict) else None
         device_ids.add(did)
         device_map[did] = {"id": did, "roomId": room_id}
+        px = item.get("x")
+        py = item.get("y")
+        px = float(px) if isinstance(px, (int, float)) and not isinstance(px, bool) else None
+        py = float(py) if isinstance(py, (int, float)) and not isinstance(py, bool) else None
+        pr = item.get("rotation")
+        pr = float(pr) if isinstance(pr, (int, float)) and not isinstance(pr, bool) else 0
         devices_out.append({
             "id": did, "roomId": room_id, "name": name.strip(), "type": typ,
             "driver": item.get("driver") or "sim", "state": state,
             "version": int(item.get("version") or 1), "updatedAt": item.get("updatedAt"),
+            "x": px, "y": py, "rotation": pr,
         })
 
     bound = {f["id"]: f.get("deviceId") for f in repo.list_furniture()}

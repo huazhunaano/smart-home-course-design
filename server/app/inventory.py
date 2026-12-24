@@ -470,6 +470,24 @@ class InventoryService:
             if not isinstance(room_id, str) or self.repo.get_room(room_id) is None:
                 raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
             patch["roomId"] = room_id
+        target_room_id = patch.get("roomId", current["roomId"])
+        if "x" in data or "y" in data:
+            room = self.repo.get_room(target_room_id)
+            if room is None:
+                raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
+            x = _number(data["x"]) if data.get("x") is not None else current.get("x")
+            y = _number(data["y"]) if data.get("y") is not None else current.get("y")
+            if x is None or y is None:
+                raise DomainError("INVALID_GEOMETRY", "设备位置需要同时提供 x 和 y")
+            if not _point_in_polygon(x, y, room["polygon"]):
+                raise DomainError("DEVICE_OUT_OF_ROOM", "设备位置超出房间范围", 400)
+            patch["x"] = x
+            patch["y"] = y
+        elif target_room_id != current["roomId"]:
+            patch["x"] = None
+            patch["y"] = None
+        if data.get("rotation") is not None:
+            patch["rotation"] = _number(data["rotation"]) % 360
         unbound: list[dict] = []
         if patch.get("roomId", current["roomId"]) != current["roomId"]:
             # 设备换房后无法继续与旧房间家具保持绑定，自动解绑并回传明细。
@@ -590,6 +608,8 @@ class InventoryService:
         device_id = data.get("deviceId", current["deviceId"])
         self._validate_binding(device_id, room_id, exclude_fid=fid)
         furniture_type = self.repo.get_furniture_type(current["typeId"])
+        if furniture_type is None:
+            raise DomainError("FURNITURE_TYPE_NOT_FOUND", "家具类型不存在", 404)
         x = _number(data["x"]) if data.get("x") is not None else current["x"]
         y = _number(data["y"]) if data.get("y") is not None else current["y"]
         rotation = data["rotation"] if data.get("rotation") is not None else current["rotation"]

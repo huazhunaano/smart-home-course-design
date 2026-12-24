@@ -12,6 +12,9 @@ export type Device = {
   roomId: string;
   name: string;
   type: string;
+  x?: number | null;
+  y?: number | null;
+  rotation?: number | null;
   capabilities: string[];
   driver: string;
   state: DeviceState;
@@ -114,6 +117,15 @@ export type AppConfig = {
   sceneConditions: Record<string, any>;
   customScenes: Record<string, any>;
   logs: Record<string, number>;
+};
+
+export type ConfigAuditEntry = {
+  id: number;
+  ts: string;
+  actor: string;
+  key: string;
+  oldValue: unknown;
+  newValue: unknown;
 };
 
 export type ClimateDecision = {

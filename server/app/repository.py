@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS rooms (
 );
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY, room_id TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL,
-  capabilities TEXT NOT NULL, driver TEXT NOT NULL DEFAULT 'sim'
+  capabilities TEXT NOT NULL, driver TEXT NOT NULL DEFAULT 'sim',
+  pos_x REAL, pos_y REAL, pos_rot REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS device_states (
   device_id TEXT PRIMARY KEY, state TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
@@ -146,6 +147,13 @@ class Repository:
             self._conn.execute("ALTER TABLE rooms ADD COLUMN walls TEXT")
         if "parent_id" not in columns:
             self._conn.execute("ALTER TABLE rooms ADD COLUMN parent_id TEXT")
+        device_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(devices)")}
+        if "pos_x" not in device_columns:
+            self._conn.execute("ALTER TABLE devices ADD COLUMN pos_x REAL")
+        if "pos_y" not in device_columns:
+            self._conn.execute("ALTER TABLE devices ADD COLUMN pos_y REAL")
+        if "pos_rot" not in device_columns:
+            self._conn.execute("ALTER TABLE devices ADD COLUMN pos_rot REAL NOT NULL DEFAULT 0")
         self._conn.commit()
 
     def _seed(self) -> None:
@@ -162,8 +170,9 @@ class Repository:
         ts = now_iso()
         for did, room, name, typ in catalog.DEVICES:
             caps = catalog.TYPE_CAPS[typ]
-            self._conn.execute("INSERT INTO devices VALUES (?,?,?,?,?,?)",
-                               (did, room, name, typ, json.dumps(caps, ensure_ascii=False), "sim"))
+            self._conn.execute(
+                "INSERT INTO devices(id,room_id,name,type,capabilities,driver) VALUES (?,?,?,?,?,?)",
+                (did, room, name, typ, json.dumps(caps, ensure_ascii=False), "sim"))
             state = json.loads(json.dumps(catalog.INITIAL_STATE[typ]))
             self._conn.execute("INSERT INTO device_states VALUES (?,?,?,?)",
                                (did, json.dumps(state, ensure_ascii=False), 1, ts))
@@ -396,6 +405,7 @@ class Repository:
         return {
             "id": r["id"], "roomId": r["room_id"], "name": r["name"], "type": r["type"],
             "capabilities": json.loads(r["capabilities"]), "driver": r["driver"],
+            "x": r["pos_x"], "y": r["pos_y"], "rotation": r["pos_rot"],
             "state": state, "version": r["version"], "updatedAt": r["updated_at"],
         }
 
@@ -408,16 +418,19 @@ class Repository:
         ts = now_iso()
         payload = json.dumps(device["state"], ensure_ascii=False)
         with self.transaction() as c:
-            c.execute("INSERT INTO devices VALUES (?,?,?,?,?,?)",
-                      (device["id"], device["roomId"], device["name"], device["type"],
-                       json.dumps(device["capabilities"], ensure_ascii=False), device["driver"]))
+            c.execute(
+                "INSERT INTO devices(id,room_id,name,type,capabilities,driver,pos_x,pos_y,pos_rot) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (device["id"], device["roomId"], device["name"], device["type"],
+                 json.dumps(device["capabilities"], ensure_ascii=False), device["driver"],
+                 device.get("x"), device.get("y"), device.get("rotation", 0)))
             c.execute("INSERT INTO device_states VALUES (?,?,?,?)", (device["id"], payload, 1, ts))
             c.execute("INSERT INTO state_logs(device_id,state,source,ts) VALUES (?,?,?,?)",
                       (device["id"], payload, "register", ts))
         return self.get_device(device["id"])  # type: ignore[return-value]
 
     def update_device(self, device_id: str, patch: dict) -> dict | None:
-        allowed = {"name": "name", "roomId": "room_id"}
+        allowed = {"name": "name", "roomId": "room_id", "x": "pos_x", "y": "pos_y", "rotation": "pos_rot"}
         sets, args = [], []
         for key, col in allowed.items():
             if key in patch:
@@ -657,12 +670,14 @@ class Repository:
             for item in data.get("devices") or []:
                 caps = catalog.TYPE_CAPS.get(item["type"], item.get("capabilities") or [])
                 c.execute(
-                    "INSERT INTO devices(id,room_id,name,type,capabilities,driver) "
-                    "VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "INSERT INTO devices(id,room_id,name,type,capabilities,driver,pos_x,pos_y,pos_rot) "
+                    "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
                     "room_id=excluded.room_id, name=excluded.name, type=excluded.type, "
-                    "capabilities=excluded.capabilities, driver=excluded.driver",
+                    "capabilities=excluded.capabilities, driver=excluded.driver, "
+                    "pos_x=excluded.pos_x, pos_y=excluded.pos_y, pos_rot=excluded.pos_rot",
                     (item["id"], item["roomId"], item["name"], item["type"],
-                     json.dumps(caps, ensure_ascii=False), item.get("driver") or "sim"))
+                     json.dumps(caps, ensure_ascii=False), item.get("driver") or "sim",
+                     item.get("x"), item.get("y"), item.get("rotation") or 0))
                 if include_state and item.get("state") is not None:
                     c.execute(
                         "INSERT INTO device_states(device_id,state,version,updated_at) "
