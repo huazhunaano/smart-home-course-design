@@ -215,10 +215,10 @@ def _simplify_collinear(points: list[list[float]]) -> list[list[float]]:
 
 def _carve_remaining(parent: list[list[float]],
                      child: list[list[float]]) -> list[list[float]]:
-    """从父房间扣出子房间，返回父房间剩余轮廓。
+    """从父房间划分子房间，返回父房间剩余轮廓。
 
-    只支持贴墙/贴角扣出：子房间必须与父房间共享至少一段墙边，
-    扣出后父房间仍是单个简单多边形，不产生洞。
+    只支持贴墙/贴角划分：子房间必须与父房间共享至少一段墙边，
+    划分后父房间仍是单个简单多边形，不产生洞。
     """
     parent_shape = Polygon(parent)
     child_shape = Polygon(child)
@@ -232,12 +232,12 @@ def _carve_remaining(parent: list[list[float]],
                           "新房间至少要贴住父房间的一段墙边", 409)
     remaining = parent_shape.difference(child_shape)
     if remaining.is_empty or remaining.area < 100:
-        raise DomainError("ROOM_CARVE_TOO_SMALL", "扣出后父房间面积过小", 409)
+        raise DomainError("ROOM_CARVE_TOO_SMALL", "划分后父房间面积过小", 409)
     if remaining.geom_type == "MultiPolygon":
         raise DomainError("ROOM_CARVE_SPLITS",
-                          "扣出后父房间会被分成多块，请调整形状或改用拆分", 409)
+                          "划分后父房间会被分成多块，请调整形状或改用拆分", 409)
     if remaining.geom_type != "Polygon":
-        raise DomainError("INVALID_GEOMETRY", "扣出结果不是有效房间")
+        raise DomainError("INVALID_GEOMETRY", "划分结果不是有效房间")
     if len(remaining.interiors) > 0:
         raise DomainError("ROOM_CARVE_HOLE",
                           "新房间不能完全悬空在房间中间，请贴住至少一段墙边", 409)
@@ -247,7 +247,7 @@ def _carve_remaining(parent: list[list[float]],
 
 def _merge_parent(parent: list[list[float]],
                   child: list[list[float]]) -> list[list[float]] | None:
-    """删除扣出的子房间时，把区域并回父房间；无法合并时返回 None。"""
+    """删除划分的子房间时，把区域并回父房间；无法合并时返回 None。"""
     merged = Polygon(parent).union(Polygon(child))
     if merged.geom_type != "Polygon" or len(merged.interiors) > 0:
         return None
@@ -314,7 +314,7 @@ class InventoryService:
         return self.repo.create_room(room)
 
     def carve_room(self, room_id: str, data: dict) -> dict:
-        """从现有房间扣出一块贴墙区域作为新房间。"""
+        """从现有房间划分一块贴墙区域作为新房间。"""
         parent = self.repo.get_room(room_id)
         if parent is None:
             raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
@@ -338,7 +338,7 @@ class InventoryService:
         if conflicts:
             names = "、".join(conflicts[:3]) + ("等" if len(conflicts) > 3 else "")
             raise DomainError("ROOM_CARVE_OCCUPIED",
-                              f"扣出区域内有家具：{names}，请先移出或调整位置", 409)
+                              f"划分区域内有家具：{names}，请先移出或调整位置", 409)
 
         child = {
             "id": self.repo.next_room_id(),
@@ -385,7 +385,7 @@ class InventoryService:
         return room
 
     def _infer_parent(self, room: dict) -> dict | None:
-        """兼容旧数据：没有 parent_id 的扣出房间，按“外框包含 + 共享墙”推断父房间。"""
+        """兼容旧数据：没有 parent_id 的划分房间，按“外框包含 + 共享墙”推断父房间。"""
         child = Polygon(room["polygon"])
         cb = child.bounds
         candidates: list[dict] = []
