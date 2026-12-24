@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .climate import ClimateLoop
-from .config import load_config, scene_condition, update_config
+from .config import load_config, scene_condition, update_config, validate_patch
 from .control import ControlService
 from .drivers import DriverRegistry
 from .errors import DomainError
@@ -54,6 +54,51 @@ async def broadcast(payload: dict) -> None:
 
 control = ControlService(repo, drivers, broadcast=broadcast)
 climate_loop = ClimateLoop(repo, control)
+
+
+def _auth_user(request: Request) -> dict | None:
+    if not auth.auth_required():
+        return {"username": "system", "display_name": "本机模式", "role": "admin"}
+    username = getattr(request.state, "username", None)
+    if not username:
+        return None
+    return repo.get_user(username)
+
+
+def _actor(request: Request) -> tuple[str, str]:
+    user = _auth_user(request)
+    if user:
+        return user["username"], user.get("role") or "user"
+    return "anonymous", "user"
+
+
+def require_admin(request: Request) -> dict | None:
+    if not auth.auth_required():
+        return _auth_user(request)
+    user = _auth_user(request)
+    if not user or (user.get("role") or "user") != "admin":
+        raise DomainError("FORBIDDEN", "需要管理员权限", 403)
+    return user
+
+
+def require_admin_or_member(request: Request) -> dict | None:
+    if not auth.auth_required():
+        return _auth_user(request)
+    user = _auth_user(request)
+    if not user:
+        raise DomainError("UNAUTHORIZED", "请先登录", 401)
+    return user
+
+
+def _audit(request: Request, action: str, target_type: str, *, target_id: str | None = None,
+           target_name: str | None = None, room_id: str | None = None,
+           detail: Any = None, result: str = "ok") -> None:
+    actor, role = _actor(request)
+    repo.add_audit({
+        "actor": actor, "actorRole": role, "action": action, "targetType": target_type,
+        "targetId": target_id, "targetName": target_name, "roomId": room_id,
+        "detail": detail, "result": result,
+    })
 
 
 @asynccontextmanager
@@ -99,6 +144,7 @@ class RoomIn(BaseModel):
     polygon: list[list[float]]
     walls: list[list[float]] | None = None
     sort: int | None = None
+    floorId: str | None = None
 
 
 class RoomPatch(BaseModel):
@@ -106,6 +152,48 @@ class RoomPatch(BaseModel):
     polygon: list[list[float]] | None = None
     walls: list[list[float]] | None = None
     sort: int | None = None
+    floorId: str | None = None
+
+
+class FloorIn(BaseModel):
+    id: str | None = None
+    name: str
+    sort: int | None = None
+    elevation: float | None = 0
+
+
+class FloorPatch(BaseModel):
+    name: str | None = None
+    sort: int | None = None
+    elevation: float | None = None
+
+
+class OpeningIn(BaseModel):
+    id: str | None = None
+    roomId: str
+    kind: str
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    swing: int = 1
+
+
+class OpeningPatch(BaseModel):
+    roomId: str | None = None
+    kind: str | None = None
+    x1: float | None = None
+    y1: float | None = None
+    x2: float | None = None
+    y2: float | None = None
+    swing: int | None = None
+
+
+class CustomSceneIn(BaseModel):
+    name: str
+    actions: list[dict]
+    conditions: dict | None = None
+    enabled: bool = True
 
 
 class RoomCarveIn(BaseModel):
@@ -197,12 +285,15 @@ PUBLIC_WRITE_PATHS = {"/api/auth/login"}
 
 @app.middleware("http")
 async def auth_guard(request: Request, call_next):
-    if (auth.auth_required()
-            and request.method not in ("GET", "HEAD", "OPTIONS")
-            and request.url.path not in PUBLIC_WRITE_PATHS
-            and not auth.is_authorized(request.headers.get("authorization"))):
-        return JSONResponse(status_code=401, content={
-            "detail": {"error": "UNAUTHORIZED", "message": "请先登录后再执行写操作"}})
+    if auth.auth_required():
+        token = request.headers.get("authorization", "").partition(" ")[2].strip()
+        payload = auth.verify_token(token)
+        request.state.username = payload.get("sub") if payload else None
+        if (request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.url.path not in PUBLIC_WRITE_PATHS
+                and payload is None):
+            return JSONResponse(status_code=401, content={
+                "detail": {"error": "UNAUTHORIZED", "message": "请先登录后再执行写操作"}})
     return await call_next(request)
 
 
@@ -239,40 +330,153 @@ def auth_login(body: LoginIn):
     if not user or not auth.verify_password_hash(user["password_hash"], body.password):
         raise DomainError("AUTH_FAILED", "账号或密码错误", 401)
     token, expires_at = auth.create_token(sub=user["username"])
-    return {"required": True, "token": token, "expiresAt": expires_at}
+    return {"required": True, "token": token, "expiresAt": expires_at,
+            "username": user["username"], "displayName": user.get("display_name") or user["username"],
+            "role": user.get("role") or "user"}
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    user = _auth_user(request)
+    if user is None:
+        raise HTTPException(401, "UNAUTHORIZED")
+    return {"username": user["username"], "displayName": user.get("display_name") or user["username"],
+            "role": user.get("role") or "user", "authRequired": auth.auth_required()}
 
 
 # ---------- 房间与墙体 ----------
 @app.get("/api/rooms")
-def rooms():
-    return repo.list_rooms()
+def rooms(floor_id: str | None = None):
+    return repo.list_rooms(floor_id)
 
 
 @app.post("/api/rooms", status_code=201)
-async def room_add(body: RoomIn):
+async def room_add(request: Request, body: RoomIn):
+    require_admin(request)
     room = inventory.create_room(body.model_dump())
     await broadcast({"type": "room.created", "data": room})
+    _audit(request, "room.create", "room", target_id=room["id"], target_name=room["name"],
+           room_id=room["id"], detail={"name": room["name"], "floorId": room.get("floorId"),
+                                       "polygon": room["polygon"]})
     return room
 
 
 @app.post("/api/rooms/{room_id}/carve", status_code=201)
-async def room_carve(room_id: str, body: RoomCarveIn):
+async def room_carve(request: Request, room_id: str, body: RoomCarveIn):
+    require_admin(request)
     result = inventory.carve_room(room_id, body.model_dump())
     await broadcast({"type": "room.carved", "data": result})
+    child = next((r for r in repo.list_rooms()
+                  if r.get("parentId") == room_id and r["name"] == body.name), None)
+    _audit(request, "room.carve", "room", target_id=child["id"] if child else room_id,
+           target_name=body.name, room_id=room_id,
+           detail={"parentId": room_id, "name": body.name, "polygon": body.polygon})
     return result
 
 
 @app.patch("/api/rooms/{room_id}")
-async def room_patch(room_id: str, body: RoomPatch):
-    room = inventory.update_room(room_id, body.model_dump(exclude_unset=True))
+async def room_patch(request: Request, room_id: str, body: RoomPatch):
+    require_admin(request)
+    patch = body.model_dump(exclude_unset=True)
+    room = inventory.update_room(room_id, patch)
     await broadcast({"type": "room.updated", "data": room})
+    _audit(request, "room.update", "room", target_id=room_id, target_name=room["name"],
+           room_id=room_id, detail={"patch": patch})
     return room
 
 
 @app.delete("/api/rooms/{room_id}")
-async def room_delete(room_id: str):
+async def room_delete(request: Request, room_id: str):
+    require_admin(request)
+    room = repo.get_room(room_id)
     result = inventory.delete_room(room_id)
     await broadcast({"type": "room.deleted", "data": result})
+    _audit(request, "room.delete", "room", target_id=room_id,
+           target_name=room["name"] if room else room_id, room_id=room_id, detail=result)
+    return {"ok": True, **result}
+
+
+# ---------- 楼层与门窗 ----------
+@app.get("/api/floors")
+def floors():
+    return repo.list_floors()
+
+
+@app.post("/api/floors", status_code=201)
+async def floor_add(request: Request, body: FloorIn):
+    require_admin(request)
+    item = inventory.create_floor(body.model_dump())
+    await broadcast({"type": "floor.created", "data": item})
+    _audit(request, "floor.create", "floor", target_id=item["id"], target_name=item["name"],
+           detail=item)
+    return item
+
+
+@app.patch("/api/floors/{floor_id}")
+async def floor_patch(request: Request, floor_id: str, body: FloorPatch):
+    require_admin(request)
+    item = inventory.update_floor(floor_id, body.model_dump(exclude_unset=True))
+    await broadcast({"type": "floor.updated", "data": item})
+    _audit(request, "floor.update", "floor", target_id=floor_id, target_name=item["name"],
+           detail=item)
+    return item
+
+
+@app.delete("/api/floors/{floor_id}")
+async def floor_delete(request: Request, floor_id: str):
+    require_admin(request)
+    item = repo.get_floor(floor_id)
+    result = inventory.delete_floor(floor_id)
+    await broadcast({"type": "floor.deleted", "data": result})
+    _audit(request, "floor.delete", "floor", target_id=floor_id,
+           target_name=item["name"] if item else floor_id, detail=result)
+    return {"ok": True, **result}
+
+
+@app.get("/api/openings")
+def openings(room_id: str | None = None):
+    return inventory.list_openings(room_id)
+
+
+@app.post("/api/openings", status_code=201)
+async def opening_add(request: Request, body: OpeningIn):
+    require_admin(request)
+    item = inventory.create_opening(body.model_dump())
+    await broadcast({"type": "opening.created", "data": item})
+    _audit(request, "opening.create", "opening", target_id=item["id"],
+           target_name=f"{item['kind']} {item['roomId']}", room_id=item["roomId"], detail=item)
+    return item
+
+
+@app.patch("/api/openings/{opening_id}")
+async def opening_patch(request: Request, opening_id: str, body: OpeningPatch):
+    require_admin(request)
+    item = inventory.update_opening(opening_id, body.model_dump(exclude_unset=True))
+    await broadcast({"type": "opening.updated", "data": item})
+    _audit(request, "opening.update", "opening", target_id=opening_id,
+           target_name=f"{item['kind']} {item['roomId']}", room_id=item["roomId"], detail=item)
+    return item
+
+
+@app.delete("/api/openings/{opening_id}")
+async def opening_delete(request: Request, opening_id: str):
+    require_admin(request)
+    item = repo.get_opening(opening_id)
+    result = inventory.delete_opening(opening_id)
+    await broadcast({"type": "opening.deleted", "data": result})
+    _audit(request, "opening.delete", "opening", target_id=opening_id,
+           target_name=f"{item['kind']} {item['roomId']}" if item else opening_id,
+           room_id=item["roomId"] if item else None, detail=result)
+    return {"ok": True, **result}
+
+
+@app.post("/api/floorplans/realistic-template")
+async def apply_realistic_template(request: Request):
+    require_admin(request)
+    result = inventory.apply_realistic_template()
+    await broadcast({"type": "floorplan.template", "data": result})
+    _audit(request, "template.apply", "floorplan", target_id="realistic",
+           target_name="真实户型模板", detail=result)
     return {"ok": True, **result}
 
 
@@ -288,9 +492,13 @@ def devices(room_id: str | None = None, type: str | None = None, q: str | None =
 
 
 @app.post("/api/devices", status_code=201)
-async def device_add(body: DeviceIn):
+async def device_add(request: Request, body: DeviceIn):
+    require_admin(request)
     device = inventory.create_device(body.model_dump())
     await broadcast({"type": "device.created", "data": device})
+    _audit(request, "device.create", "device", target_id=device["id"],
+           target_name=device["name"], room_id=device["roomId"],
+           detail={"roomId": device["roomId"], "type": device["type"], "name": device["name"]})
     return device
 
 
@@ -303,23 +511,41 @@ def device(device_id: str):
 
 
 @app.patch("/api/devices/{device_id}")
-async def device_patch(device_id: str, body: DevicePatch):
-    d = inventory.update_device(device_id, body.model_dump(exclude_unset=True))
+async def device_patch(request: Request, device_id: str, body: DevicePatch):
+    require_admin(request)
+    patch = body.model_dump(exclude_unset=True)
+    d = inventory.update_device(device_id, patch)
     await broadcast({"type": "device.updated", "data": d})
+    _audit(request, "device.update", "device", target_id=device_id, target_name=d["name"],
+           room_id=d["roomId"], detail={"patch": patch})
     return d
 
 
 @app.delete("/api/devices/{device_id}")
-async def device_delete(device_id: str):
+async def device_delete(request: Request, device_id: str):
+    require_admin(request)
+    device = repo.get_device(device_id)
     result = inventory.delete_device(device_id)
     await broadcast({"type": "device.deleted", "data": result})
+    _audit(request, "device.delete", "device", target_id=device_id,
+           target_name=device["name"] if device else device_id,
+           room_id=device["roomId"] if device else None, detail=result)
     return {"ok": True, **result}
 
 
 @app.post("/api/devices/{device_id}/commands")
-async def send_command(device_id: str, body: CommandIn):
+async def send_command(request: Request, device_id: str, body: CommandIn):
+    device = repo.get_device(device_id)
     result = await control.send({"deviceId": device_id, "capability": body.capability,
                                  "value": body.value, "requestId": body.requestId})
+    state = result.get("state") if isinstance(result.get("state"), dict) else {}
+    _audit(request, "device.command", "device", target_id=device_id,
+           target_name=device["name"] if device else device_id,
+           room_id=device["roomId"] if device else None,
+           detail={"capability": body.capability, "value": body.value,
+                   "ok": result.get("ok"), "error": result.get("error"),
+                   "power": state.get("power"), "state": state},
+           result="ok" if result.get("ok") else "error")
     if not result["ok"]:
         code = str(result["error"]).split(":")[0]
         raise HTTPException(STATUS.get(code, 400), detail=result)
@@ -327,8 +553,14 @@ async def send_command(device_id: str, body: CommandIn):
 
 
 @app.post("/api/devices/{device_id}/reconnect")
-async def reconnect_device(device_id: str):
+async def reconnect_device(request: Request, device_id: str):
+    device = repo.get_device(device_id)
     result = await control.reconnect(device_id)
+    _audit(request, "device.reconnect", "device", target_id=device_id,
+           target_name=device["name"] if device else device_id,
+           room_id=device["roomId"] if device else None,
+           detail={"ok": result.get("ok"), "error": result.get("error")},
+           result="ok" if result.get("ok") else "error")
     if not result["ok"]:
         code = str(result["error"]).split(":")[0]
         raise HTTPException(STATUS.get(code, 400), detail=result)
@@ -378,7 +610,7 @@ def _presence_now() -> str:
 
 
 @app.post("/api/scenes/{scene_id}/trigger")
-async def trigger(scene_id: str, room_id: str | None = None,
+async def trigger(request: Request, scene_id: str, room_id: str | None = None,
                   presence: str | None = None, season: str | None = None,
                   at: str | None = None):
     cfg = load_config(repo)
@@ -432,13 +664,38 @@ async def trigger(scene_id: str, room_id: str | None = None,
     }
     context = {"roomId": env.get("roomId"), "indoor": ctx.indoor, "outdoor": ctx.outdoor,
                "outdoorEstimated": outdoor_estimated, "season": ctx.season}
+    scene_name = scene["name"] if scene is not None else (custom or {}).get("name", scene_id)
+    device_map = {d["id"]: d for d in repo.list_devices()}
+
+    def audit_items(items: list[dict]) -> list[dict]:
+        out = []
+        for r in items:
+            d = device_map.get(r.get("deviceId"), {})
+            state = r.get("state") if isinstance(r.get("state"), dict) else {}
+            out.append({
+                "deviceId": r.get("deviceId"), "deviceName": d.get("name"),
+                "roomId": d.get("roomId"), "capability": r.get("capability"),
+                "value": r.get("value"), "ok": r.get("ok"), "error": r.get("error"),
+                "power": state.get("power"), "state": state,
+            })
+        return out
+
     if not allowed:
         skipped = [{"deviceId": p["deviceId"], "capability": p["capability"],
                     "reason": gate_reason} for p in plans]
+        _audit(request, "scene.trigger", "scene", target_id=scene_id, target_name=scene_name,
+               room_id=room_id, result="skipped",
+               detail={"sceneId": scene_id, "roomId": room_id, "failed": 0,
+                       "skipped": skipped, "reason": gate_reason})
         return {"sceneId": scene_id, "total": 0, "planned": len(plans), "failed": 0,
                 "results": [], "skipped": skipped, "decision": decision, "context": context}
     results = await control.dispatch(plans, scene_id=scene_id)
     failed = sum(1 for r in results if not r["ok"])
+    _audit(request, "scene.trigger", "scene", target_id=scene_id, target_name=scene_name,
+           room_id=room_id, result="ok" if failed == 0 else "error",
+           detail={"sceneId": scene_id, "roomId": room_id, "total": len(results),
+                   "failed": failed, "devices": audit_items(results),
+                   "skipped": [], "reason": reason})
     return {"sceneId": scene_id, "total": len(results), "planned": len(plans),
             "failed": failed, "results": results, "skipped": [],
             "decision": decision, "context": context}
@@ -451,19 +708,86 @@ def config_get():
 
 
 @app.put("/api/config")
-async def config_put(body: ConfigIn):
+async def config_put(request: Request, body: ConfigIn):
+    require_admin(request)
     patch = body.model_dump(exclude_none=True)
-    cfg, changed = update_config(repo, patch, actor="owner")
+    before = load_config(repo)
+    actor, _role = _actor(request)
+    cfg, changed = update_config(repo, patch, actor=actor)
     if "logs" in changed:
         logs = cfg.get("logs") or {}
         repo.prune_logs(int(logs.get("retentionDays", 7)), int(logs.get("maxRows", 100000)))
     await broadcast({"type": "config.changed", "data": {"changed": changed, "config": cfg}})
+    _audit(request, "config.update", "config", target_id=",".join(changed) or "system",
+           target_name="运行配置",
+           detail={"changed": changed,
+                   "before": {k: before.get(k) for k in changed},
+                   "after": {k: cfg.get(k) for k in changed}})
     return {"changed": changed, "config": cfg}
 
 
 @app.get("/api/config/audit")
-def config_audit(limit: int = 20):
+def config_audit(request: Request, limit: int = 20):
+    require_admin(request)
     return repo.config_audit(min(max(limit, 1), 200))
+
+
+@app.get("/api/audit/logs")
+def audit_logs(request: Request, limit: int = 100, offset: int = 0,
+               action: str | None = None, actor: str | None = None,
+               target_type: str | None = None, q: str | None = None,
+               room_id: str | None = None):
+    require_admin(request)
+    return repo.list_audit(min(max(limit, 1), 500), max(offset, 0), action, actor,
+                           target_type, q, room_id)
+
+
+# ---------- 自定义场景 ----------
+@app.get("/api/custom-scenes")
+def custom_scenes():
+    cfg = load_config(repo)
+    return cfg.get("customScenes") or {}
+
+
+@app.put("/api/custom-scenes/{scene_id}")
+async def custom_scene_put(request: Request, scene_id: str, body: CustomSceneIn):
+    require_admin_or_member(request)
+    cfg = load_config(repo)
+    scenes = dict(cfg.get("customScenes") or {})
+    item = body.model_dump()
+    item["conditions"] = item.get("conditions") or {"presence": "any"}
+    scenes[scene_id] = item
+    validate_patch({"customScenes": scenes})
+    actor, _role = _actor(request)
+    before = cfg.get("customScenes") or {}
+    repo.set_config("customScenes", scenes, actor=actor)
+    await broadcast({"type": "config.changed",
+                     "data": {"changed": ["customScenes"], "config": {**cfg, "customScenes": scenes}}})
+    _audit(request, "scene.update" if scene_id in before else "scene.create", "scene",
+           target_id=scene_id, target_name=item.get("name") or scene_id,
+           detail={"sceneId": scene_id, "name": item.get("name"),
+                   "actions": item.get("actions"), "conditions": item.get("conditions"),
+                   "enabled": item.get("enabled", True),
+                   "before": before.get(scene_id)})
+    return {"id": scene_id, **item}
+
+
+@app.delete("/api/custom-scenes/{scene_id}")
+async def custom_scene_delete(request: Request, scene_id: str):
+    require_admin_or_member(request)
+    cfg = load_config(repo)
+    before = cfg.get("customScenes") or {}
+    if scene_id not in before:
+        raise DomainError("SCENE_NOT_FOUND", "自定义场景不存在", 404)
+    scenes = {k: v for k, v in before.items() if k != scene_id}
+    actor, _role = _actor(request)
+    repo.set_config("customScenes", scenes, actor=actor)
+    await broadcast({"type": "config.changed",
+                     "data": {"changed": ["customScenes"], "config": {**cfg, "customScenes": scenes}}})
+    _audit(request, "scene.delete", "scene", target_id=scene_id,
+           target_name=before[scene_id].get("name", scene_id),
+           detail={"sceneId": scene_id, "before": before[scene_id]})
+    return {"ok": True, "sceneId": scene_id}
 
 
 @app.get("/api/climate/decisions")
@@ -486,23 +810,34 @@ def furniture_types():
 
 
 @app.post("/api/furniture-types", status_code=201)
-async def furniture_type_add(body: FurnitureTypeIn):
+async def furniture_type_add(request: Request, body: FurnitureTypeIn):
+    require_admin(request)
     item = inventory.create_furniture_type(body.model_dump())
     await broadcast({"type": "furnitureType.created", "data": item})
+    _audit(request, "furniture_type.create", "furniture_type", target_id=item["id"],
+           target_name=item["name"], detail=item)
     return item
 
 
 @app.patch("/api/furniture-types/{type_id}")
-async def furniture_type_patch(type_id: str, body: FurnitureTypePatch):
-    item = inventory.update_furniture_type(type_id, body.model_dump(exclude_unset=True))
+async def furniture_type_patch(request: Request, type_id: str, body: FurnitureTypePatch):
+    require_admin(request)
+    patch = body.model_dump(exclude_unset=True)
+    item = inventory.update_furniture_type(type_id, patch)
     await broadcast({"type": "furnitureType.updated", "data": item})
+    _audit(request, "furniture_type.update", "furniture_type", target_id=type_id,
+           target_name=item["name"], detail={"patch": patch})
     return item
 
 
 @app.delete("/api/furniture-types/{type_id}")
-async def furniture_type_delete(type_id: str):
+async def furniture_type_delete(request: Request, type_id: str):
+    require_admin(request)
+    item = repo.get_furniture_type(type_id)
     result = inventory.delete_furniture_type(type_id)
     await broadcast({"type": "furnitureType.deleted", "data": result})
+    _audit(request, "furniture_type.delete", "furniture_type", target_id=type_id,
+           target_name=item["name"] if item else type_id, detail=result)
     return {"ok": True, **result}
 
 
@@ -514,23 +849,35 @@ def furniture(room_id: str | None = None, type_id: str | None = None,
 
 
 @app.post("/api/furniture", status_code=201)
-async def furniture_add(body: FurnitureIn):
+async def furniture_add(request: Request, body: FurnitureIn):
+    require_admin(request)
     item = inventory.create_furniture(body.model_dump())
     await broadcast({"type": "furniture.created", "data": item})
+    _audit(request, "furniture.create", "furniture", target_id=item["id"],
+           target_name=item["name"], room_id=item["roomId"], detail=item)
     return item
 
 
 @app.patch("/api/furniture/{fid}")
-async def furniture_patch(fid: str, body: FurniturePatch):
-    item = inventory.update_furniture(fid, body.model_dump(exclude_unset=True))
+async def furniture_patch(request: Request, fid: str, body: FurniturePatch):
+    require_admin(request)
+    patch = body.model_dump(exclude_unset=True)
+    item = inventory.update_furniture(fid, patch)
     await broadcast({"type": "furniture.updated", "data": item})
+    _audit(request, "furniture.update", "furniture", target_id=fid,
+           target_name=item["name"], room_id=item["roomId"], detail={"patch": patch})
     return item
 
 
 @app.delete("/api/furniture/{fid}")
-async def furniture_delete(fid: str):
+async def furniture_delete(request: Request, fid: str):
+    require_admin(request)
+    item = repo.get_furniture(fid)
     result = inventory.delete_furniture(fid)
     await broadcast({"type": "furniture.deleted", "data": result})
+    _audit(request, "furniture.delete", "furniture", target_id=fid,
+           target_name=item["name"] if item else fid,
+           room_id=item["roomId"] if item else None, detail=result)
     return {"ok": True, **result}
 
 
@@ -542,32 +889,40 @@ def _refresh_drivers() -> None:
 
 
 @app.get("/api/export")
-def export_all():
+def export_all(request: Request):
+    require_admin(request)
     return repo.export_snapshot()
 
 
 @app.get("/api/export/{kind}.csv")
-def export_csv(kind: str):
+def export_csv(request: Request, kind: str):
+    require_admin(request)
     content = transfer.export_csv(repo, kind)
     return Response(content=content, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{kind}.csv"'})
 
 
 @app.post("/api/import")
-async def import_json(payload: dict = Body(...)):
+async def import_json(request: Request, payload: dict = Body(...)):
+    require_admin(request)
     counts = transfer.import_payload(repo, payload)
     _refresh_drivers()
     await broadcast({"type": "data.imported", "data": counts})
+    _audit(request, "data.import", "system", target_id="snapshot", target_name="JSON 快照",
+           detail=counts)
     return {"ok": True, **counts}
 
 
 @app.post("/api/import/csv")
-async def import_csv(body: CsvImportIn):
+async def import_csv(request: Request, body: CsvImportIn):
+    require_admin(request)
     payload = transfer.parse_csv(body.kind, body.content)
     counts = transfer.import_payload(repo, payload, include_state=False)
     if body.kind == "devices":
         _refresh_drivers()
     await broadcast({"type": "data.imported", "data": counts})
+    _audit(request, "data.import", "system", target_id=f"csv:{body.kind}",
+           target_name=f"CSV 导入（{body.kind}）", detail=counts)
     return {"ok": True, **counts}
 
 

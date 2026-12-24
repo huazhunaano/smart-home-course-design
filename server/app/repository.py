@@ -25,10 +25,21 @@ def now_iso() -> str:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS floors (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 1,
+  elevation REAL NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, polygon TEXT NOT NULL,
-  walls TEXT, sort INTEGER NOT NULL, parent_id TEXT
+  walls TEXT, sort INTEGER NOT NULL, parent_id TEXT,
+  floor_id TEXT NOT NULL DEFAULT 'F1'
 );
+CREATE TABLE IF NOT EXISTS openings (
+  id TEXT PRIMARY KEY, room_id TEXT NOT NULL, kind TEXT NOT NULL,
+  x1 REAL NOT NULL, y1 REAL NOT NULL, x2 REAL NOT NULL, y2 REAL NOT NULL,
+  swing INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_openings_room ON openings(room_id);
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY, room_id TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL,
   capabilities TEXT NOT NULL, driver TEXT NOT NULL DEFAULT 'sim',
@@ -75,9 +86,18 @@ CREATE TABLE IF NOT EXISTS maintenance_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
   action TEXT NOT NULL, detail TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+  actor TEXT NOT NULL, actor_role TEXT NOT NULL DEFAULT 'user',
+  action TEXT NOT NULL, target_type TEXT NOT NULL,
+  target_id TEXT, target_name TEXT, room_id TEXT,
+  detail TEXT, result TEXT NOT NULL DEFAULT 'ok'
+);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(id DESC);
 CREATE TABLE IF NOT EXISTS users (
   username TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
-  display_name TEXT, created_at TEXT NOT NULL
+  display_name TEXT, created_at TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user'
 );
 """
 
@@ -106,7 +126,9 @@ class Repository:
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA)
             self._migrate()
+            self._seed_floors()
             self._seed()
+            self._seed_openings()
             self._seed_users()
             self._restore_orphan_carves()
             self._backfill_env()
@@ -147,6 +169,13 @@ class Repository:
             self._conn.execute("ALTER TABLE rooms ADD COLUMN walls TEXT")
         if "parent_id" not in columns:
             self._conn.execute("ALTER TABLE rooms ADD COLUMN parent_id TEXT")
+        if "floor_id" not in columns:
+            self._conn.execute("ALTER TABLE rooms ADD COLUMN floor_id TEXT NOT NULL DEFAULT 'F1'")
+        self._conn.execute("UPDATE rooms SET floor_id = 'F1' WHERE floor_id IS NULL OR floor_id = ''")
+        user_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(users)")}
+        if "role" not in user_columns:
+            self._conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+        self._conn.execute("UPDATE users SET role = 'admin' WHERE username = ?", (auth.DEFAULT_USERNAME,))
         device_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(devices)")}
         if "pos_x" not in device_columns:
             self._conn.execute("ALTER TABLE devices ADD COLUMN pos_x REAL")
@@ -156,15 +185,37 @@ class Repository:
             self._conn.execute("ALTER TABLE devices ADD COLUMN pos_rot REAL NOT NULL DEFAULT 0")
         self._conn.commit()
 
+    def _seed_floors(self) -> None:
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM floors").fetchone()
+        if row["n"]:
+            return
+        self._conn.execute(
+            "INSERT INTO floors(id,name,sort,elevation) VALUES (?,?,?,?)",
+            ("F1", "一层", 1, 0.0))
+        self._conn.commit()
+
+    def _seed_openings(self) -> None:
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM openings").fetchone()
+        if row["n"]:
+            return
+        room_ids = {r["id"] for r in self._conn.execute("SELECT id FROM rooms").fetchall()}
+        for oid, room_id, kind, x1, y1, x2, y2, swing in catalog.OPENINGS_SEED:
+            if room_id not in room_ids:
+                continue
+            self._conn.execute(
+                "INSERT INTO openings(id,room_id,kind,x1,y1,x2,y2,swing) VALUES (?,?,?,?,?,?,?,?)",
+                (oid, room_id, kind, x1, y1, x2, y2, swing))
+        self._conn.commit()
+
     def _seed(self) -> None:
         cur = self._conn.execute("SELECT COUNT(*) AS n FROM rooms")
         if cur.fetchone()["n"]:
             return
         for rid, name, polygon, sort in catalog.ROOMS:
             self._conn.execute(
-                "INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?)",
+                "INSERT INTO rooms(id,name,polygon,walls,sort,floor_id) VALUES (?,?,?,?,?,?)",
                 (rid, name, json.dumps(polygon),
-                 json.dumps(catalog.walls_from_polygon(polygon)), sort))
+                 json.dumps(catalog.walls_from_polygon(polygon)), sort, "F1"))
         for fid, fname, w, h in catalog.FURNITURE_TYPES:
             self._conn.execute("INSERT INTO furniture_types VALUES (?,?,?,?)", (fid, fname, w, h))
         ts = now_iso()
@@ -188,15 +239,24 @@ class Repository:
         self._conn.commit()
 
     def _seed_users(self) -> None:
-        """首次运行写入演示账号；已有账号时保持不动。"""
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
-        if row["n"]:
-            return
-        self._conn.execute(
-            "INSERT INTO users(username,password_hash,display_name,created_at) VALUES (?,?,?,?)",
-            (auth.DEFAULT_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
-             "管理员", now_iso()))
-        self._conn.commit()
+        """补齐演示账号；已有同名账号时保持不动，避免旧库缺少普通用户账号。"""
+        changed = False
+        if self.get_user(auth.DEFAULT_USERNAME) is None:
+            self._conn.execute(
+                "INSERT INTO users(username,password_hash,display_name,created_at,role) "
+                "VALUES (?,?,?,?,?)",
+                (auth.DEFAULT_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
+                 "管理员", now_iso(), "admin"))
+            changed = True
+        if self.get_user(auth.DEFAULT_MEMBER_USERNAME) is None:
+            self._conn.execute(
+                "INSERT INTO users(username,password_hash,display_name,created_at,role) "
+                "VALUES (?,?,?,?,?)",
+                (auth.DEFAULT_MEMBER_USERNAME, auth.hash_password(auth.DEFAULT_PASSWORD),
+                 "普通用户", now_iso(), "user"))
+            changed = True
+        if changed:
+            self._conn.commit()
 
     def _restore_orphan_carves(self) -> None:
         """旧版本扣出的子房间没有 parent_id；若子房间已删除，种子房间会留下缺口。
@@ -266,11 +326,16 @@ class Repository:
         polygon = json.loads(r["polygon"])
         walls = json.loads(r["walls"]) if r["walls"] else catalog.walls_from_polygon(polygon)
         return {"id": r["id"], "name": r["name"], "polygon": polygon,
-                "walls": walls, "sort": r["sort"], "parentId": r["parent_id"]}
+                "walls": walls, "sort": r["sort"], "parentId": r["parent_id"],
+                "floorId": r["floor_id"] or "F1"}
 
-    def list_rooms(self) -> list[dict]:
+    def list_rooms(self, floor_id: str | None = None) -> list[dict]:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM rooms ORDER BY sort, id").fetchall()
+            if floor_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM rooms WHERE floor_id = ? ORDER BY sort, id", (floor_id,)).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM rooms ORDER BY sort, id").fetchall()
         return [self._room_row(r) for r in rows]
 
     def get_room(self, room_id: str) -> dict | None:
@@ -312,13 +377,17 @@ class Repository:
 
     def create_room(self, room: dict) -> dict:
         with self.transaction() as c:
-            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort,parent_id) VALUES (?,?,?,?,?,?)",
-                      (room["id"], room["name"], json.dumps(room["polygon"]),
-                       json.dumps(room["walls"]), room["sort"], room.get("parentId")))
+            c.execute(
+                "INSERT INTO rooms(id,name,polygon,walls,sort,parent_id,floor_id) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (room["id"], room["name"], json.dumps(room["polygon"]),
+                 json.dumps(room["walls"]), room["sort"], room.get("parentId"),
+                 room.get("floorId") or "F1"))
         return self.get_room(room["id"])  # type: ignore[return-value]
 
     def update_room(self, room_id: str, patch: dict) -> dict | None:
-        allowed = {"name": "name", "polygon": "polygon", "walls": "walls", "sort": "sort"}
+        allowed = {"name": "name", "polygon": "polygon", "walls": "walls", "sort": "sort",
+                   "floorId": "floor_id"}
         sets, args = [], []
         for key, col in allowed.items():
             if key not in patch:
@@ -347,9 +416,12 @@ class Repository:
                 (json.dumps(patch["polygon"]), json.dumps(patch["walls"]), room_id))
             if cur.rowcount == 0:
                 return None
-            c.execute("INSERT INTO rooms(id,name,polygon,walls,sort,parent_id) VALUES (?,?,?,?,?,?)",
-                      (child["id"], child["name"], json.dumps(child["polygon"]),
-                       json.dumps(child["walls"]), child["sort"], child.get("parentId")))
+            c.execute(
+                "INSERT INTO rooms(id,name,polygon,walls,sort,parent_id,floor_id) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (child["id"], child["name"], json.dumps(child["polygon"]),
+                 json.dumps(child["walls"]), child["sort"], child.get("parentId"),
+                 child.get("floorId") or "F1"))
         return self.get_room(room_id)
 
     def delete_room_merging(self, child_id: str, parent_id: str, patch: dict) -> None:
@@ -359,13 +431,135 @@ class Repository:
                       (json.dumps(patch["polygon"]), json.dumps(patch["walls"]), parent_id))
             c.execute("DELETE FROM rooms WHERE id=?", (child_id,))
             c.execute("DELETE FROM env_samples WHERE room_id=?", (child_id,))
+            c.execute("DELETE FROM openings WHERE room_id=?", (child_id,))
 
     def delete_room(self, room_id: str) -> bool:
         with self.transaction() as c:
             cur = c.execute("DELETE FROM rooms WHERE id=?", (room_id,))
             if cur.rowcount:
                 c.execute("DELETE FROM env_samples WHERE room_id=?", (room_id,))
+                c.execute("DELETE FROM openings WHERE room_id=?", (room_id,))
         return cur.rowcount > 0
+
+    # ---------- 楼层与门窗 ----------
+    def list_floors(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM floors ORDER BY sort, id").fetchall()
+            counts = {r["floor_id"]: r["n"] for r in self._conn.execute(
+                "SELECT floor_id, COUNT(*) AS n FROM rooms GROUP BY floor_id").fetchall()}
+        return [{"id": r["id"], "name": r["name"], "sort": r["sort"],
+                 "elevation": r["elevation"], "roomCount": counts.get(r["id"], 0)}
+                for r in rows]
+
+    def get_floor(self, floor_id: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM floors WHERE id = ?", (floor_id,)).fetchone()
+        return {"id": r["id"], "name": r["name"], "sort": r["sort"],
+                "elevation": r["elevation"]} if r else None
+
+    def floor_usage(self, floor_id: str) -> int:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(*) AS n FROM rooms WHERE floor_id = ?", (floor_id,)).fetchone()["n"]
+
+    def add_floor(self, item: dict) -> dict:
+        with self.transaction() as c:
+            c.execute("INSERT INTO floors(id,name,sort,elevation) VALUES (?,?,?,?)",
+                      (item["id"], item["name"], item["sort"], item.get("elevation", 0)))
+        return self.get_floor(item["id"])  # type: ignore[return-value]
+
+    def update_floor(self, floor_id: str, patch: dict) -> dict | None:
+        allowed = {"name": "name", "sort": "sort", "elevation": "elevation"}
+        sets, args = [], []
+        for key, col in allowed.items():
+            if key in patch:
+                sets.append(f"{col}=?")
+                args.append(patch[key])
+        with self.transaction() as c:
+            if sets:
+                cur = c.execute(f"UPDATE floors SET {','.join(sets)} WHERE id=?",
+                                (*args, floor_id))
+                if cur.rowcount == 0:
+                    return None
+            elif c.execute("SELECT 1 FROM floors WHERE id=?", (floor_id,)).fetchone() is None:
+                return None
+        return self.get_floor(floor_id)
+
+    def delete_floor(self, floor_id: str) -> bool:
+        with self.transaction() as c:
+            cur = c.execute("DELETE FROM floors WHERE id=?", (floor_id,))
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _opening_row(r: sqlite3.Row) -> dict:
+        return {"id": r["id"], "roomId": r["room_id"], "kind": r["kind"],
+                "x1": r["x1"], "y1": r["y1"], "x2": r["x2"], "y2": r["y2"],
+                "swing": r["swing"]}
+
+    def list_openings(self, room_id: str | None = None) -> list[dict]:
+        with self._lock:
+            if room_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM openings WHERE room_id = ? ORDER BY id", (room_id,)).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM openings ORDER BY id").fetchall()
+        return [self._opening_row(r) for r in rows]
+
+    def get_opening(self, opening_id: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM openings WHERE id = ?", (opening_id,)).fetchone()
+        return self._opening_row(r) if r else None
+
+    def add_opening(self, item: dict) -> dict:
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO openings(id,room_id,kind,x1,y1,x2,y2,swing) VALUES (?,?,?,?,?,?,?,?)",
+                (item["id"], item["roomId"], item["kind"], item["x1"], item["y1"],
+                 item["x2"], item["y2"], item.get("swing", 1)))
+        return self.get_opening(item["id"])  # type: ignore[return-value]
+
+    def update_opening(self, opening_id: str, patch: dict) -> dict | None:
+        allowed = {"roomId": "room_id", "kind": "kind", "x1": "x1", "y1": "y1",
+                   "x2": "x2", "y2": "y2", "swing": "swing"}
+        sets, args = [], []
+        for key, col in allowed.items():
+            if key in patch:
+                sets.append(f"{col}=?")
+                args.append(patch[key])
+        with self.transaction() as c:
+            if sets:
+                cur = c.execute(f"UPDATE openings SET {','.join(sets)} WHERE id=?",
+                                (*args, opening_id))
+                if cur.rowcount == 0:
+                    return None
+            elif c.execute("SELECT 1 FROM openings WHERE id=?", (opening_id,)).fetchone() is None:
+                return None
+        return self.get_opening(opening_id)
+
+    def delete_opening(self, opening_id: str) -> bool:
+        with self.transaction() as c:
+            cur = c.execute("DELETE FROM openings WHERE id=?", (opening_id,))
+        return cur.rowcount > 0
+
+    def apply_template(self, rooms: list[dict], openings: list[tuple],
+                       furniture: list[tuple]) -> dict:
+        """应用户型模板：更新房间轮廓、替换门窗与家具，保留设备与账号数据。"""
+        with self.transaction() as c:
+            for item in rooms:
+                c.execute(
+                    "UPDATE rooms SET name=?, polygon=?, walls=?, floor_id='F1' WHERE id=?",
+                    (item["name"], json.dumps(item["polygon"]),
+                     json.dumps(catalog.walls_from_polygon(item["polygon"])), item["id"]))
+            c.execute("DELETE FROM openings")
+            for row in openings:
+                c.execute(
+                    "INSERT INTO openings(id,room_id,kind,x1,y1,x2,y2,swing) VALUES (?,?,?,?,?,?,?,?)",
+                    row)
+            c.execute("DELETE FROM furniture")
+            for row in furniture:
+                c.execute("INSERT INTO furniture VALUES (?,?,?,?,?,?,?,?)", row)
+            c.execute("UPDATE devices SET pos_x=NULL, pos_y=NULL, pos_rot=0")
+        return {"rooms": len(rooms), "openings": len(openings), "furniture": len(furniture)}
 
     # ---------- 设备 ----------
     def list_devices(self, room_id: str | None = None, device_type: str | None = None,
@@ -641,7 +835,9 @@ class Repository:
     def export_snapshot(self) -> dict:
         return {
             "version": 2,
+            "floors": self.list_floors(),
             "rooms": self.list_rooms(),
+            "openings": self.list_openings(),
             "furnitureTypes": self.furniture_types(),
             "devices": self.list_devices(),
             "furniture": self.list_furniture(),
@@ -649,9 +845,17 @@ class Repository:
 
     def import_snapshot(self, data: dict, include_state: bool = True) -> dict:
         """整批 upsert；调用方必须先完成全部校验，本方法在单事务内写入。"""
-        counts = {"rooms": 0, "furnitureTypes": 0, "devices": 0, "furniture": 0}
+        counts = {"floors": 0, "rooms": 0, "openings": 0,
+                  "furnitureTypes": 0, "devices": 0, "furniture": 0}
         ts = now_iso()
         with self.transaction() as c:
+            for item in data.get("floors") or []:
+                c.execute(
+                    "INSERT INTO floors(id,name,sort,elevation) VALUES (?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, sort=excluded.sort, "
+                    "elevation=excluded.elevation",
+                    (item["id"], item["name"], item.get("sort", 1), item.get("elevation", 0)))
+                counts["floors"] += 1
             for item in data.get("furnitureTypes") or []:
                 c.execute(
                     "INSERT INTO furniture_types(id,name,w,h) VALUES (?,?,?,?) "
@@ -660,13 +864,22 @@ class Repository:
                 counts["furnitureTypes"] += 1
             for item in data.get("rooms") or []:
                 c.execute(
-                    "INSERT INTO rooms(id,name,polygon,walls,sort) VALUES (?,?,?,?,?) "
+                    "INSERT INTO rooms(id,name,polygon,walls,sort,floor_id) VALUES (?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET name=excluded.name, polygon=excluded.polygon, "
-                    "walls=excluded.walls, sort=excluded.sort",
+                    "walls=excluded.walls, sort=excluded.sort, floor_id=excluded.floor_id",
                     (item["id"], item["name"], json.dumps(item["polygon"]),
                      json.dumps(item.get("walls") or catalog.walls_from_polygon(item["polygon"])),
-                     item.get("sort", 0)))
+                     item.get("sort", 0), item.get("floorId") or "F1"))
                 counts["rooms"] += 1
+            for item in data.get("openings") or []:
+                c.execute(
+                    "INSERT INTO openings(id,room_id,kind,x1,y1,x2,y2,swing) "
+                    "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "room_id=excluded.room_id, kind=excluded.kind, x1=excluded.x1, y1=excluded.y1, "
+                    "x2=excluded.x2, y2=excluded.y2, swing=excluded.swing",
+                    (item["id"], item["roomId"], item["kind"], item["x1"], item["y1"],
+                     item["x2"], item["y2"], item.get("swing", 1)))
+                counts["openings"] += 1
             for item in data.get("devices") or []:
                 caps = catalog.TYPE_CAPS.get(item["type"], item.get("capabilities") or [])
                 c.execute(
@@ -727,6 +940,63 @@ class Repository:
     def user_count(self) -> int:
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+
+    # ---------- 统一审计日志 ----------
+    def add_audit(self, item: dict) -> None:
+        detail = item.get("detail")
+        payload = json.dumps(detail, ensure_ascii=False, default=str) if detail is not None else None
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO audit_logs(ts,actor,actor_role,action,target_type,target_id,"
+                "target_name,room_id,detail,result) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (item.get("ts") or now_iso(), item.get("actor") or "system",
+                 item.get("actorRole") or "user", item["action"], item["targetType"],
+                 item.get("targetId"), item.get("targetName"), item.get("roomId"),
+                 payload, item.get("result") or "ok"))
+
+    def list_audit(self, limit: int = 100, offset: int = 0, action: str | None = None,
+                   actor: str | None = None, target_type: str | None = None,
+                   q: str | None = None, room_id: str | None = None) -> dict:
+        where: list[str] = []
+        args: list = []
+        if action:
+            where.append("action = ?")
+            args.append(action)
+        if actor:
+            where.append("actor = ?")
+            args.append(actor)
+        if target_type:
+            where.append("target_type = ?")
+            args.append(target_type)
+        if room_id:
+            where.append("room_id = ?")
+            args.append(room_id)
+        if q:
+            like = f"%{q}%"
+            where.append("(actor LIKE ? OR action LIKE ? OR target_id LIKE ? "
+                         "OR target_name LIKE ? OR detail LIKE ?)")
+            args.extend([like, like, like, like, like])
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        with self._lock:
+            total = self._conn.execute(
+                f"SELECT COUNT(*) AS n FROM audit_logs{clause}", args).fetchone()["n"]
+            rows = self._conn.execute(
+                f"SELECT * FROM audit_logs{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                (*args, limit, offset)).fetchall()
+        items = []
+        for r in rows:
+            try:
+                detail = json.loads(r["detail"]) if r["detail"] else None
+            except (TypeError, ValueError):
+                detail = r["detail"]
+            items.append({
+                "id": r["id"], "ts": r["ts"], "actor": r["actor"],
+                "actorRole": r["actor_role"], "action": r["action"],
+                "targetType": r["target_type"], "targetId": r["target_id"],
+                "targetName": r["target_name"], "roomId": r["room_id"],
+                "detail": detail, "result": r["result"],
+            })
+        return {"items": items, "total": total}
 
     # ---------- 配置 ----------
     def get_config(self, key: str) -> dict | None:
