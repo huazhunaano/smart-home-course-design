@@ -1658,3 +1658,70 @@ button:active { transform: translateY(1px); }
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- 审计日志 ---------- */
+.settings-title-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 16px 0 8px; }
+.settings-title-row .settings-title { margin: 0; }
+.audit-modal { width: min(880px, 100%); }
+.audit-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.audit-toolbar input, .audit-toolbar select {
+  height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--card); color: var(--ink); font-size: 12px;
+}
+.audit-toolbar input { flex: 1 1 220px; min-width: 160px; }
+.audit-count { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.audit-list { display: flex; flex-direction: column; gap: 8px; }
+.audit-row { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+.audit-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.audit-key { font-size: 12px; color: var(--ink); }
+.audit-key-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: var(--muted); }
+.audit-time { font-size: 11px; color: var(--muted); }
+.audit-actor { margin-left: auto; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 11px; color: var(--sub); }
+.audit-changes { display: flex; flex-direction: column; gap: 5px; }
+.audit-change { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 11px; }
+.audit-change b { font-weight: 600; color: var(--sub); }
+.audit-old { color: var(--muted); text-decoration: line-through; overflow-wrap: anywhere; }
+.audit-arrow { color: var(--muted); }
+.audit-new { color: var(--ink); overflow-wrap: anywhere; }
+.audit-more { font-size: 11px; color: var(--muted); }
+.audit-detail { margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--line); }
+.audit-detail summary { cursor: pointer; font-size: 11px; color: var(--sub); }
+.audit-json-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 7px; }
+.audit-json-label { font-size: 10px; color: var(--muted); }
+.audit-json-grid pre {
+  margin: 4px 0 0; max-height: 220px; overflow: auto; padding: 8px;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--ink);
+  font-size: 11px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.audit-empty { padding: 24px 0; text-align: center; font-size: 12px; color: var(--sub); }
+.audit-footer { margin: 12px 0 0; font-size: 11px; color: var(--muted); }
+@media (max-width: 640px) {
+  .audit-json-grid { grid-template-columns: 1fr; }
+  .audit-actor { margin-left: 0; }
+  .audit-count { margin-left: 0; width: 100%; }
+}
+
+/* ---------- 3D 精细旋转 ---------- */
+.scene3d-rotate {
+  position: absolute; right: 12px; bottom: 12px; z-index: 3;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  max-width: calc(100% - 24px); padding: 5px 8px;
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  border: 1px solid var(--line); border-radius: 9px;
+  color: var(--ink); font-size: 11px;
+  backdrop-filter: blur(10px);
+}
+.scene3d-rotate .icon-btn { display: inline-flex; align-items: center; height: 26px; font-size: 11px; }
+.scene3d-rotate .icon-btn:disabled { opacity: .45; cursor: not-allowed; }
+.scene3d-rotate .icon-btn.text { padding: 0 7px; }
+.scene3d-angle { display: inline-flex; align-items: center; gap: 4px; color: var(--sub); }
+.scene3d-angle input {
+  width: 58px; height: 26px; padding: 0 6px; text-align: right;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--card); color: var(--ink); font-size: 11px;
+}
+.scene3d-angle-range { width: 150px; accent-color: var(--accent); cursor: pointer; }
+@media (max-width: 760px) {
+  .scene3d-rotate { left: 12px; right: 12px; bottom: 52px; }
+  .scene3d-angle-range { flex: 1 1 120px; }
+}

@@ -1,6 +1,7 @@
 import type {
   AppConfig,
   ClimateDecision,
+  ConfigAuditEntry,
   Device,
   DeviceType,
   EnvSample,
@@ -103,7 +104,7 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(patch),
     }),
-  configAudit: (limit = 10) => req<any[]>(`/api/config/audit?limit=${limit}`),
+  configAudit: (limit = 10) => req<ConfigAuditEntry[]>(`/api/config/audit?limit=${limit}`),
   climateDecisions: (deviceId: string, limit = 10) =>
     req<ClimateDecision[]>(`/api/climate/decisions?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`),
 
@@ -133,7 +134,7 @@ export const api = {
 
   addDevice: (body: { roomId: string; type: string; name?: string }) =>
     req<Device>("/api/devices", { method: "POST", body: JSON.stringify(body) }),
-  updateDevice: (id: string, body: Partial<{ name: string; roomId: string }>) =>
+  updateDevice: (id: string, body: Partial<{ name: string; roomId: string; x: number; y: number; rotation: number }>) =>
     req<Device & { unboundFurniture?: { id: string; name: string }[] }>(
       `/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteDevice: (id: string) => req(`/api/devices/${id}`, { method: "DELETE" }),

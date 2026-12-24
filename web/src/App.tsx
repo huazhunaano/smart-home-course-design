@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { AuditLogDialog } from "./components/AuditLogDialog";
 import { FloorPlan } from "./components/FloorPlan";
 import { DevicePanel } from "./components/DevicePanel";
 import { EnvChart } from "./components/EnvChart";
@@ -93,6 +94,7 @@ export default function App() {
   const [view3d, setView3d] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
   const [authState, setAuthState] = useState<"checking" | "required" | "ready">("checking");
   const [authRequired, setAuthRequired] = useState(false);
   const [authConfigured, setAuthConfigured] = useState(true);
@@ -405,6 +407,42 @@ export default function App() {
     }
   };
 
+  const onMoveDevice = async (id: string, x: number, y: number) => {
+    const before = devices.find((d) => d.id === id);
+    if (!before) return;
+    setDevices((prev) => prev.map((d) => (d.id === id ? { ...d, x, y } : d)));
+    try {
+      await api.updateDevice(id, { x, y });
+    } catch (e: any) {
+      setDevices((prev) => prev.map((d) => (d.id === id ? before : d)));
+      notify(String(e?.message || e), true);
+    }
+  };
+
+  const onRotateDevice = async (id: string, rotation: number) => {
+    const before = devices.find((d) => d.id === id);
+    if (!before) return;
+    setDevices((prev) => prev.map((d) => (d.id === id ? { ...d, rotation } : d)));
+    try {
+      await api.updateDevice(id, { rotation });
+    } catch (e: any) {
+      setDevices((prev) => prev.map((d) => (d.id === id ? before : d)));
+      notify(String(e?.message || e), true);
+    }
+  };
+
+  const onSetFurnitureRotation = async (id: string, rotation: number) => {
+    const before = furniture.find((f) => f.id === id);
+    if (!before) return;
+    setFurniture((prev) => prev.map((f) => (f.id === id ? { ...f, rotation } : f)));
+    try {
+      await api.rotateFurniture(id, rotation);
+    } catch (e: any) {
+      setFurniture((prev) => prev.map((f) => (f.id === id ? before : f)));
+      notify(String(e?.message || e), true);
+    }
+  };
+
   const onAddFurniture = async (typeId: string) => {
     const t = types.find((x) => x.id === typeId);
     if (!t) return;
@@ -553,6 +591,7 @@ export default function App() {
         <div className="appbar-right">
           <ThemeToggle theme={theme} onToggle={() => setTheme(theme === "dark" ? "light" : "dark")} />
           <button className="ghost-btn" onClick={() => setSettingsOpen(true)}>运行配置</button>
+          <button className="ghost-btn" onClick={() => setAuditOpen(true)}>审计日志</button>
           <button className="ghost-btn" onClick={() => setManageOpen(true)}>空间管理</button>
           {authRequired && (
             <button className="ghost-btn" onClick={() => { setToken(null); setAuthState("required"); }}>
@@ -720,6 +759,7 @@ export default function App() {
                   types={types}
                   selectedRoom={selectedRoom}
                   selectedDevice={selectedDevice}
+                  selectedFurniture={selectedFurniture}
                   onSelectRoom={(id) => {
                     setSelectedRoom(id);
                     setSelectedDevice(null);
@@ -731,6 +771,16 @@ export default function App() {
                     const d = devices.find((x) => x.id === id);
                     if (d) setSelectedRoom(d.roomId);
                   }}
+                  onSelectFurniture={(id) => {
+                    setSelectedFurniture(id);
+                    setSelectedDevice(null);
+                    const f = furniture.find((x) => x.id === id);
+                    if (f) setSelectedRoom(f.roomId);
+                  }}
+                  onMoveFurniture={onMoveFurniture}
+                  onMoveDevice={onMoveDevice}
+                  onRotateFurniture={onSetFurnitureRotation}
+                  onRotateDevice={onRotateDevice}
                   onExit={() => setView3d(false)}
                 />
               </Suspense>
@@ -871,8 +921,11 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           notify={notify}
           onConfigChanged={loadAll}
+          onOpenAudit={() => { setSettingsOpen(false); setAuditOpen(true); }}
         />
       )}
+
+      {auditOpen && <AuditLogDialog onClose={() => setAuditOpen(false)} />}
 
       {new URLSearchParams(window.location.search).get("perf") === "1" && <PerfMeter />}
     </div>

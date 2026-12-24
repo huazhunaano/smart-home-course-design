@@ -7,6 +7,7 @@ type Props = {
   onClose: () => void;
   notify: (text: string, bad?: boolean) => void;
   onConfigChanged: () => Promise<void>;
+  onOpenAudit?: () => void;
 };
 
 const CLIMATE_FIELDS: { key: string; label: string; step?: number }[] = [
@@ -31,7 +32,7 @@ function parseValue(raw: string): unknown {
   return text;
 }
 
-export function SettingsDialog({ devices, onClose, notify, onConfigChanged }: Props) {
+export function SettingsDialog({ devices, onClose, notify, onConfigChanged, onOpenAudit }: Props) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [climate, setClimate] = useState<Record<string, number>>({});
   const [audit, setAudit] = useState<any[]>([]);
@@ -159,7 +160,12 @@ export function SettingsDialog({ devices, onClose, notify, onConfigChanged }: Pr
             </div>
           )}
 
-          <h3 className="settings-title">最近配置审计</h3>
+          <div className="settings-title-row">
+            <h3 className="settings-title">最近配置审计</h3>
+            {onOpenAudit && (
+              <button className="icon-btn text" onClick={onOpenAudit}>查看全部</button>
+            )}
+          </div>
           <div className="settings-list">
             {audit.length === 0 ? <p className="hint">暂无配置修改</p> : audit.map((row) => (
               <div key={row.id} className="settings-row">

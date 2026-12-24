@@ -518,3 +518,78 @@ def test_cors_allows_vite_alt_port(client):
     })
     assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] == "http://localhost:5174"
+
+
+def test_device_position_and_rotation(client):
+    room = client.post("/api/rooms", json={
+        "name": "测试定位房",
+        "polygon": [[610, 430], [750, 430], [750, 600], [610, 600]],
+    }).json()
+    device = client.post("/api/devices", json={
+        "roomId": room["id"], "type": "light", "name": "定位灯",
+    }).json()
+    did = device["id"]
+    assert device["x"] is None and device["y"] is None and device["rotation"] == 0
+
+    moved = client.patch(f"/api/devices/{did}", json={"x": 680, "y": 500, "rotation": 45})
+    assert moved.status_code == 200
+    body = moved.json()
+    assert body["x"] == 680 and body["y"] == 500 and body["rotation"] == 45
+    fetched = client.get(f"/api/devices/{did}").json()
+    assert fetched["x"] == 680 and fetched["y"] == 500 and fetched["rotation"] == 45
+
+    outside = client.patch(f"/api/devices/{did}", json={"x": 10, "y": 10})
+    assert outside.status_code == 400
+    assert outside.json()["detail"]["error"] == "DEVICE_OUT_OF_ROOM"
+
+    wrapped = client.patch(f"/api/devices/{did}", json={"rotation": 370})
+    assert wrapped.status_code == 200 and wrapped.json()["rotation"] == 10
+
+    assert client.delete(f"/api/devices/{did}").status_code == 200
+    assert client.delete(f"/api/rooms/{room['id']}").status_code == 200
+
+
+def test_furniture_update_geometry_validation(client):
+    created = client.post("/api/furniture", json={
+        "roomId": "R2", "typeId": "desk", "name": "校验书桌", "x": 450, "y": 100,
+    }).json()
+    fid = created["id"]
+
+    out = client.patch(f"/api/furniture/{fid}", json={"x": 700, "y": 10})
+    assert out.status_code == 400
+    assert out.json()["detail"]["error"] == "FURNITURE_OUT_OF_ROOM"
+
+    bad_rotation = client.patch(f"/api/furniture/{fid}", json={"rotation": 45.5})
+    assert bad_rotation.status_code == 422
+
+    rotated = client.patch(f"/api/furniture/{fid}", json={"rotation": 90})
+    assert rotated.status_code == 200 and rotated.json()["rotation"] == 90
+    assert rotated.json()["x"] == 450 and rotated.json()["y"] == 100
+
+    assert client.delete(f"/api/furniture/{fid}").status_code == 200
+
+
+def test_export_import_preserves_device_position(client):
+    room = client.post("/api/rooms", json={
+        "name": "测试快照房",
+        "polygon": [[610, 430], [750, 430], [750, 600], [610, 600]],
+    }).json()
+    device = client.post("/api/devices", json={
+        "roomId": room["id"], "type": "light", "name": "快照灯",
+    }).json()
+    did = device["id"]
+    assert client.patch(f"/api/devices/{did}",
+                        json={"x": 680, "y": 500, "rotation": 30}).status_code == 200
+
+    snapshot = client.get("/api/export").json()
+    entry = next(d for d in snapshot["devices"] if d["id"] == did)
+    assert entry["x"] == 680 and entry["y"] == 500 and entry["rotation"] == 30
+
+    assert client.patch(f"/api/devices/{did}", json={"rotation": 0}).status_code == 200
+    imported = client.post("/api/import", json=snapshot)
+    assert imported.status_code == 200
+    restored = client.get(f"/api/devices/{did}").json()
+    assert restored["x"] == 680 and restored["y"] == 500 and restored["rotation"] == 30
+
+    assert client.delete(f"/api/devices/{did}").status_code == 200
+    assert client.delete(f"/api/rooms/{room['id']}").status_code == 200
