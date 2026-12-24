@@ -36,6 +36,7 @@ type Props = {
   matchedIds: Set<string>;
   onSelectFloor: (id: string) => void;
   onAddFloor: (name: string) => void;
+  onDeleteFloor: (id: string) => void;
   onSelectRoom: (id: string) => void;
   onSelectDevice: (id: string | null) => void;
   onSelectFurniture: (id: string | null) => void;
@@ -123,11 +124,15 @@ export function RoomsPage(props: Props) {
               </button>
             ))}
             {isAdmin && (
-              <button className="floor-add" title="新增楼层"
-                onClick={() => {
-                  const name = window.prompt("新楼层名称，例如：二层");
-                  if (name?.trim()) props.onAddFloor(name.trim());
-                }}>+ 楼层</button>
+              <>
+                <button className="floor-add" title="新增楼层"
+                  onClick={() => {
+                    const name = window.prompt("新楼层名称，例如：三层");
+                    if (name?.trim()) props.onAddFloor(name.trim());
+                  }}>+ 楼层</button>
+                <button className="floor-add danger" title="仅空楼层可删除"
+                  onClick={() => props.onDeleteFloor(selectedFloor)}>删除楼层</button>
+              </>
             )}
           </div>
         </div>

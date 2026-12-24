@@ -57,7 +57,7 @@ export default function App() {
   const [overlay, setOverlay] = useState<{ sceneName: string; run: SceneRun } | null>(null);
   const [busyScene, setBusyScene] = useState<string | null>(null);
   const [retryCommand, setRetryCommand] = useState<CommandReq | null>(null);
-  const [selectedFloor, setSelectedFloor] = useState("F1");
+  const [selectedFloor, setSelectedFloor] = useState("F2");
   const [selectedRoom, setSelectedRoom] = useState("R2");
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [selectedFurniture, setSelectedFurniture] = useState<string | null>(null);
@@ -101,8 +101,9 @@ export default function App() {
     setFloors(fl);
     setOpenings(op);
     const firstFloor = fl[0]?.id ?? "F1";
+    const defaultFloor = fl.some((x) => x.id === "F2") ? "F2" : firstFloor;
     setSelectedFloor((prev) => {
-      const floor = fl.some((x) => x.id === prev) ? prev : firstFloor;
+      const floor = fl.some((x) => x.id === prev) ? prev : defaultFloor;
       setSelectedRoom((current) => {
         const inFloor = r.filter((x) => (x.floorId ?? "F1") === floor);
         return inFloor.some((x) => x.id === current) ? current : (inFloor[0]?.id ?? r[0]?.id ?? "");
@@ -237,6 +238,23 @@ export default function App() {
       await loadAll();
       onSelectFloor(floor.id);
       notify(`已新增楼层「${floor.name}」`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    }
+  };
+
+  const onDeleteFloor = async (floorId: string) => {
+    const floor = floors.find((f) => f.id === floorId);
+    if (!floor) return;
+    if ((floor.roomCount ?? 0) > 0) {
+      notify(`楼层「${floor.name}」还有 ${floor.roomCount} 个房间，请先删除或迁移房间`, true);
+      return;
+    }
+    if (!window.confirm(`删除空楼层「${floor.name}」？`)) return;
+    try {
+      await api.deleteFloor(floorId);
+      await loadAll();
+      notify(`已删除楼层「${floor.name}」`);
     } catch (e: any) {
       notify(String(e?.message || e), true);
     }
@@ -670,6 +688,7 @@ export default function App() {
             matchedIds={matchedIds}
             onSelectFloor={onSelectFloor}
             onAddFloor={onAddFloor}
+            onDeleteFloor={onDeleteFloor}
             onSelectRoom={setSelectedRoom}
             onSelectDevice={setSelectedDevice}
             onSelectFurniture={setSelectedFurniture}
