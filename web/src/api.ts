@@ -1,18 +1,23 @@
 import type {
   AppConfig,
+  AuditLogEntry,
   ClimateDecision,
   ConfigAuditEntry,
+  CustomScene,
   Device,
   DeviceType,
   EnvSample,
+  Floor,
   Furniture,
   FurnitureType,
   ImportCounts,
+  Opening,
   Result,
   Room,
   Scene,
   SceneRun,
   StateLog,
+  User,
   Wall,
 } from "./types";
 import { getToken, setToken } from "./auth";
@@ -62,7 +67,43 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  rooms: () => req<Room[]>("/api/rooms"),
+  rooms: (floorId?: string) =>
+    req<Room[]>("/api/rooms" + (floorId ? `?floor_id=${encodeURIComponent(floorId)}` : "")),
+  floors: () => req<Floor[]>("/api/floors"),
+  addFloor: (body: { name: string; elevation?: number; id?: string }) =>
+    req<Floor>("/api/floors", { method: "POST", body: JSON.stringify(body) }),
+  updateFloor: (id: string, body: Partial<{ name: string; sort: number; elevation: number }>) =>
+    req<Floor>(`/api/floors/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteFloor: (id: string) => req(`/api/floors/${id}`, { method: "DELETE" }),
+  openings: (roomId?: string) =>
+    req<Opening[]>("/api/openings" + (roomId ? `?room_id=${encodeURIComponent(roomId)}` : "")),
+  addOpening: (body: Omit<Opening, "id"> & { id?: string }) =>
+    req<Opening>("/api/openings", { method: "POST", body: JSON.stringify(body) }),
+  updateOpening: (id: string, body: Partial<Opening>) =>
+    req<Opening>(`/api/openings/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteOpening: (id: string) => req(`/api/openings/${id}`, { method: "DELETE" }),
+  applyTemplate: () =>
+    req<{ ok: boolean; rooms: number; openings: number; furniture: number }>(
+      "/api/floorplans/realistic-template", { method: "POST" }),
+  auditLogs: (params: {
+    limit?: number; offset?: number; action?: string; actor?: string;
+    target_type?: string; q?: string; room_id?: string;
+  } = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") query.set(key, String(value));
+    }
+    return req<{ items: AuditLogEntry[]; total: number }>(
+      `/api/audit/logs${query.toString() ? `?${query}` : ""}`);
+  },
+  customScenes: () => req<Record<string, CustomScene>>("/api/custom-scenes"),
+  saveCustomScene: (id: string, body: CustomScene) =>
+    req<CustomScene & { id: string }>(`/api/custom-scenes/${encodeURIComponent(id)}`, {
+      method: "PUT", body: JSON.stringify(body),
+    }),
+  deleteCustomScene: (id: string) =>
+    req(`/api/custom-scenes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  authMe: () => req<User>("/api/auth/me"),
   devices: (roomId?: string) =>
     req<Device[]>("/api/devices" + (roomId ? `?room_id=${roomId}` : "")),
   deviceTypes: () => req<DeviceType[]>("/api/device-types"),
@@ -95,8 +136,17 @@ export const api = {
 
   authStatus: () => req<{ required: boolean; configured: boolean }>("/api/auth/status"),
   login: (username: string, password: string) =>
-    req<{ required: boolean; token: string | null; expiresAt: number | null }>(
+    req<{ required: boolean; token: string | null; expiresAt: number | null;
+          username?: string; displayName?: string; role?: "admin" | "user" }>(
       "/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  exportCsv: async (kind: "furniture" | "devices") => {
+    const token = getToken();
+    const res = await fetch(`/api/export/${kind}.csv`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error(`导出失败：HTTP ${res.status}`);
+    return res.text();
+  },
 
   config: () => req<{ config: AppConfig }>("/api/config"),
   updateConfig: (patch: Partial<AppConfig>) =>
@@ -120,14 +170,14 @@ export const api = {
       body: JSON.stringify({ kind, content }),
     }),
 
-  addRoom: (body: { name: string; polygon: number[][]; walls?: Wall[] }) =>
+  addRoom: (body: { name: string; polygon: number[][]; walls?: Wall[]; floorId?: string }) =>
     req<Room>("/api/rooms", { method: "POST", body: JSON.stringify(body) }),
   carveRoom: (id: string, body: { name: string; polygon: number[][] }) =>
     req<{ parent: Room; room: Room }>(`/api/rooms/${id}/carve`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  updateRoom: (id: string, body: Partial<{ name: string; polygon: number[][]; walls: Wall[] }>) =>
+  updateRoom: (id: string, body: Partial<{ name: string; polygon: number[][]; walls: Wall[]; floorId: string }>) =>
     req<Room>(`/api/rooms/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteRoom: (id: string) =>
     req<{ roomId: string; mergedInto?: string | null }>(`/api/rooms/${id}`, { method: "DELETE" }),

@@ -1,35 +1,21 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import { AuditLogDialog } from "./components/AuditLogDialog";
-import { FloorPlan } from "./components/FloorPlan";
-import { DevicePanel } from "./components/DevicePanel";
-import { EnvChart } from "./components/EnvChart";
-import { FurnitureTypeThumb } from "./components/FurnitureTypeThumb";
-import { ManageDialog } from "./components/ManageDialog";
-import { SceneReport } from "./components/SceneReport";
+import { getToken, setToken } from "./auth";
 import { LoginScreen } from "./components/LoginScreen";
-import { PerfMeter } from "./components/PerfMeter";
+import { ManageDialog } from "./components/ManageDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ThemeToggle } from "./components/ThemeToggle";
-import { SceneIcon } from "./components/icons";
-import { getToken, setToken } from "./auth";
+import { PerfMeter } from "./components/PerfMeter";
+import { QuickActionOverlay } from "./components/QuickActionOverlay";
+import { HomePage } from "./pages/HomePage";
+import { RoomsPage } from "./pages/RoomsPage";
+import { ScenesPage } from "./pages/ScenesPage";
+import { AuditPage } from "./pages/AuditPage";
 import type {
-  Device,
-  DeviceType,
-  EnvSample,
-  EventItem,
-  Furniture,
-  FurnitureType,
-  Room,
-  Scene,
-  SceneRun,
+  CustomScene, Device, DeviceType, EnvSample, Floor, Furniture, FurnitureType,
+  Opening, Room, Scene, SceneRun, User,
 } from "./types";
 import { useRealtime } from "./useRealtime";
-
-// 3D 场景体积较大，按需加载，避免拖慢首屏
-const Scene3D = lazy(() => import("./components/Scene3D").then((m) => ({ default: m.Scene3D })));
-
-let seq = 1;
 
 function hasWebGL() {
   try {
@@ -41,27 +27,14 @@ function hasWebGL() {
 }
 
 type Env = { temperature: number; humidity: number } | null;
-
-type CommandReq = {
-  deviceId: string;
-  capability: string;
-  value: unknown;
-  requestId: string;
-};
+type View = "home" | "rooms" | "scenes" | "audit";
+type Theme = "light" | "dark";
+type CommandReq = { deviceId: string; capability: string; value: unknown; requestId: string };
 
 function newRequestId() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
   return Math.random().toString(16).slice(2) + Date.now().toString(16);
 }
-
-const SCENE_DESC: Record<string, string> = {
-  home: "开灯 · 空调 · 窗帘",
-  away: "关灯 · 断电 · 清扫",
-  sleep: "关灯 · 窗帘 · 静音",
-  night: "夜灯 · 镜前灯",
-};
-
-type Theme = "light" | "dark";
 
 function initialTheme(): Theme {
   const stored = window.localStorage.getItem("smarthome_theme");
@@ -76,45 +49,47 @@ export default function App() {
   const [types, setTypes] = useState<FurnitureType[]>([]);
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [scenes, setScenes] = useState<Scene[]>([]);
+  const [customScenes, setCustomScenes] = useState<Record<string, CustomScene>>({});
+  const [floors, setFloors] = useState<Floor[]>([]);
+  const [openings, setOpenings] = useState<Opening[]>([]);
   const [env, setEnv] = useState<Env>(null);
   const [envHistory, setEnvHistory] = useState<EnvSample[]>([]);
-  const [sceneRun, setSceneRun] = useState<{ sceneName: string; run: SceneRun } | null>(null);
+  const [overlay, setOverlay] = useState<{ sceneName: string; run: SceneRun } | null>(null);
+  const [busyScene, setBusyScene] = useState<string | null>(null);
   const [retryCommand, setRetryCommand] = useState<CommandReq | null>(null);
+  const [selectedFloor, setSelectedFloor] = useState("F2");
   const [selectedRoom, setSelectedRoom] = useState("R2");
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [selectedFurniture, setSelectedFurniture] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [events, setEvents] = useState<EventItem[]>([]);
-  const [progress, setProgress] = useState("");
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [logOpen, setLogOpen] = useState(false);
+  const [view, setView] = useState<View>("home");
   const [view3d, setView3d] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [auditOpen, setAuditOpen] = useState(false);
   const [authState, setAuthState] = useState<"checking" | "required" | "ready">("checking");
   const [authRequired, setAuthRequired] = useState(false);
   const [authConfigured, setAuthConfigured] = useState(true);
+  const [user, setUser] = useState<User | null>(null);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [theme, setTheme] = useState<Theme>(initialTheme);
-  const [inspectorOpen, setInspectorOpen] = useState(
-    () => !window.matchMedia("(max-width: 1400px), (max-height: 820px)").matches);
-  const [libraryOpen, setLibraryOpen] = useState(false);
+  const toastTimer = useRef<number | undefined>(undefined);
 
   const notify = useCallback((text: string, bad = false) => {
     setToast({ text, bad });
-    window.setTimeout(() => setToast(null), 2600);
-    setEvents((prev) => [{ id: seq++, text, time: new Date().toLocaleTimeString(), bad }, ...prev].slice(0, 50));
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [r, d, f, t, dt, s] = await Promise.all([
-      api.rooms(), api.devices(), api.furniture(), api.furnitureTypes(), api.deviceTypes(), api.scenes(),
+    const [r, d, f, t, dt, s, cs, fl, op] = await Promise.all([
+      api.rooms(), api.devices(), api.furniture(), api.furnitureTypes(),
+      api.deviceTypes(), api.scenes(), api.customScenes(), api.floors(), api.openings(),
     ]);
     setRooms(r);
     setDevices(d);
@@ -122,27 +97,49 @@ export default function App() {
     setTypes(t);
     setDeviceTypes(dt);
     setScenes(s);
-    setSelectedRoom((prev) => (r.some((x) => x.id === prev) ? prev : (r[0]?.id ?? "")));
+    setCustomScenes(cs);
+    setFloors(fl);
+    setOpenings(op);
+    const firstFloor = fl[0]?.id ?? "F1";
+    const defaultFloor = fl.some((x) => x.id === "F2") ? "F2" : firstFloor;
+    setSelectedFloor((prev) => {
+      const floor = fl.some((x) => x.id === prev) ? prev : defaultFloor;
+      setSelectedRoom((current) => {
+        const inFloor = r.filter((x) => (x.floorId ?? "F1") === floor);
+        return inFloor.some((x) => x.id === current) ? current : (inFloor[0]?.id ?? r[0]?.id ?? "");
+      });
+      return floor;
+    });
     setSelectedDevice((prev) => (prev && d.some((x) => x.id === prev) ? prev : null));
     setSelectedFurniture((prev) => (prev && f.some((x) => x.id === prev) ? prev : null));
   }, []);
 
   useEffect(() => {
-    loadAll()
-      .catch((e) => setLoadError(String(e.message || e)))
-      .finally(() => setLoading(false));
-  }, [loadAll]);
-
-  useEffect(() => {
     let cancelled = false;
-    api.authStatus()
-      .then((status) => {
+    (async () => {
+      try {
+        const status = await api.authStatus();
         if (cancelled) return;
         setAuthRequired(status.required);
         setAuthConfigured(status.configured);
-        setAuthState(status.required ? (getToken() ? "ready" : "required") : "ready");
-      })
-      .catch(() => { if (!cancelled) setAuthState("ready"); });
+        if (status.required && !getToken()) {
+          setAuthState("required");
+          return;
+        }
+        try {
+          const me = await api.authMe();
+          if (!cancelled) setUser(me);
+        } catch {
+          if (!cancelled && status.required) {
+            setAuthState("required");
+            return;
+          }
+        }
+        if (!cancelled) setAuthState("ready");
+      } catch {
+        if (!cancelled) setAuthState("ready");
+      }
+    })();
     const onExpired = () => setAuthState("required");
     window.addEventListener("auth:expired", onExpired);
     return () => {
@@ -150,6 +147,13 @@ export default function App() {
       window.removeEventListener("auth:expired", onExpired);
     };
   }, []);
+
+  useEffect(() => {
+    if (authState !== "ready") return;
+    loadAll()
+      .catch((e) => setLoadError(String(e.message || e)))
+      .finally(() => setLoading(false));
+  }, [authState, loadAll]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 200);
@@ -160,29 +164,12 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem("smarthome_theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#141412" : "#f3f1ec");
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#171411" : "#f6f1e8");
   }, [theme]);
 
   useEffect(() => {
-    if (!(selectedDevice || selectedFurniture)) return;
-    // 3D 沙盘在窄屏下用抽屉展示控制面板，会遮住沙盘，此时先只更新 HUD
-    const narrow = window.matchMedia("(max-width: 1400px), (max-height: 820px)").matches;
-    if (!view3d || !narrow) setInspectorOpen(true);
-  }, [selectedDevice, selectedFurniture, view3d]);
-
-  // 进入 3D 时收起窄屏抽屉，避免面板遮住整屋沙盘
-  useEffect(() => {
-    if (view3d && window.matchMedia("(max-width: 1400px), (max-height: 820px)").matches) {
-      setInspectorOpen(false);
-    }
-  }, [view3d]);
-
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 1400px), (max-height: 820px)");
-    const onChange = () => setInspectorOpen(!query.matches);
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
-  }, []);
+    if (user && user.role !== "admin" && view === "audit") setView("home");
+  }, [user, view]);
 
   const loadEnv = useCallback(async (roomId: string) => {
     try {
@@ -194,6 +181,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!selectedRoom) return;
     let cancelled = false;
     api.env(selectedRoom)
       .then((value) => { if (!cancelled) setEnv(value); })
@@ -212,46 +200,19 @@ export default function App() {
       const { deviceId, state, version, updatedAt } = msg.data;
       setDevices((prev) => prev.map((d) =>
         (d.id === deviceId ? { ...d, state, version, updatedAt: updatedAt ?? d.updatedAt } : d)));
-      if (typeof state?.temperature === "number" && typeof state?.humidity === "number") {
-        const dev = devices.find((d) => d.id === deviceId);
-        if (dev?.roomId === selectedRoom) setEnv({ temperature: state.temperature, humidity: state.humidity });
-      }
     } else if (msg.type === "command.result" && !msg.data.ok) {
       notify(`命令失败：${msg.data.error}`, true);
-    } else if (msg.type === "scene.progress") {
-      const p = msg.data;
-      setProgress(`场景执行 ${p.done}/${p.total}${p.failed ? `，失败 ${p.failed}` : ""}`);
-      if (p.done === p.total) window.setTimeout(() => setProgress(""), 2600);
     } else if (
-      msg.type.startsWith("device.") ||
-      msg.type.startsWith("room.") ||
-      msg.type.startsWith("furnitureType.") ||
-      msg.type.startsWith("furniture.")
+      msg.type.startsWith("device.") || msg.type.startsWith("room.") ||
+      msg.type.startsWith("furnitureType.") || msg.type.startsWith("furniture.") ||
+      msg.type.startsWith("floor.") || msg.type.startsWith("opening.") ||
+      msg.type === "config.changed" || msg.type === "floorplan.template" || msg.type === "data.imported"
     ) {
       loadAll().catch(() => undefined);
     }
   }, authState === "ready");
 
-  const roomDevices = useMemo(() => devices.filter((d) => d.roomId === selectedRoom), [devices, selectedRoom]);
-  const roomFurniture = useMemo(() => furniture.filter((f) => f.roomId === selectedRoom), [furniture, selectedRoom]);
   const selectedRoomData = rooms.find((r) => r.id === selectedRoom) ?? null;
-
-  const onDeleteRoom = async () => {
-    if (!selectedRoomData) return;
-    const name = selectedRoomData.name;
-    const mergeHint = selectedRoomData.parentId ? "，扣出的区域会并回父房间" : "";
-    if (!window.confirm(`删除房间「${name}」？房间内不能有设备或家具${mergeHint}。`)) return;
-    try {
-      const res = await api.deleteRoom(selectedRoomData.id);
-      await loadAll();
-      notify(res.mergedInto
-        ? `已删除房间「${name}」，区域已并回父房间`
-        : `已删除房间「${name}」`);
-    } catch (e: any) {
-      notify(String(e.message || e), true);
-    }
-  };
-  const onlineCount = devices.filter((d) => d.state?.online !== false).length;
   const currentDevice = devices.find((d) => d.id === selectedDevice) ?? null;
   const currentFurniture = furniture.find((f) => f.id === selectedFurniture) ?? null;
   const searching = !!debouncedQuery || !!typeFilter;
@@ -262,11 +223,69 @@ export default function App() {
       && (!keyword || d.name.toLowerCase().includes(keyword) || d.id.toLowerCase().includes(keyword)));
   }, [devices, typeFilter, debouncedQuery]);
   const matchedIds = useMemo(() => new Set(matchedDevices.map((d) => d.id)), [matchedDevices]);
-  const roomOn = roomDevices.filter((d) => d.state?.power === true).length;
-  const allOn = devices.filter((d) => d.state?.power === true).length;
 
-  const onCommand = async (deviceId: string, capability: string, value: unknown,
-                           requestId?: string) => {
+  const onSelectFloor = (floorId: string) => {
+    setSelectedFloor(floorId);
+    const inFloor = rooms.filter((r) => (r.floorId ?? "F1") === floorId);
+    setSelectedRoom(inFloor[0]?.id ?? "");
+    setSelectedDevice(null);
+    setSelectedFurniture(null);
+  };
+
+  const onAddFloor = async (name: string) => {
+    try {
+      const floor = await api.addFloor({ name });
+      await loadAll();
+      onSelectFloor(floor.id);
+      notify(`已新增楼层「${floor.name}」`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    }
+  };
+
+  const onDeleteFloor = async (floorId: string) => {
+    const floor = floors.find((f) => f.id === floorId);
+    if (!floor) return;
+    if ((floor.roomCount ?? 0) > 0) {
+      notify(`楼层「${floor.name}」还有 ${floor.roomCount} 个房间，请先删除或迁移房间`, true);
+      return;
+    }
+    if (!window.confirm(`删除空楼层「${floor.name}」？`)) return;
+    try {
+      await api.deleteFloor(floorId);
+      await loadAll();
+      notify(`已删除楼层「${floor.name}」`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    }
+  };
+
+  const onApplyTemplate = async () => {
+    if (!window.confirm("应用真实户型模板会替换房间轮廓、门窗与家具位置（保留设备与账号），是否继续？")) return;
+    try {
+      const res = await api.applyTemplate();
+      await loadAll();
+      notify(`已应用户型模板：${res.rooms} 个房间 · ${res.openings} 处门窗 · ${res.furniture} 件家具`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    }
+  };
+
+  const onDeleteRoom = async () => {
+    if (!selectedRoomData) return;
+    const name = selectedRoomData.name;
+    const mergeHint = selectedRoomData.parentId ? "，划分出的区域会并回父房间" : "";
+    if (!window.confirm(`删除房间「${name}」？房间内不能有设备或家具${mergeHint}。`)) return;
+    try {
+      const res = await api.deleteRoom(selectedRoomData.id);
+      await loadAll();
+      notify(res.mergedInto ? `已删除房间「${name}」，区域已并回父房间` : `已删除房间「${name}」`);
+    } catch (e: any) {
+      notify(String(e.message || e), true);
+    }
+  };
+
+  const onCommand = async (deviceId: string, capability: string, value: unknown, requestId?: string) => {
     setPending(true);
     setError(null);
     const rid = requestId ?? newRequestId();
@@ -274,17 +293,15 @@ export default function App() {
     setRetryCommand({ deviceId, capability, value, requestId: rid });
     try {
       const res = await api.command(deviceId, capability, value, rid);
-      setDevices((prev) =>
-        prev.map((d) => (d.id === deviceId
-          ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version,
-              updatedAt: res.updatedAt ?? d.updatedAt }
-          : d))
-      );
-      notify(`${dev?.name ?? deviceId} · ${capability} → ${String(value)}（${res.latencyMs} ms · ${rid.slice(0, 8)}）`);
+      setDevices((prev) => prev.map((d) => (d.id === deviceId
+        ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version,
+            updatedAt: res.updatedAt ?? d.updatedAt }
+        : d)));
+      notify(`${dev?.name ?? deviceId} 已${capability === "power" ? (value ? "开启" : "关闭") : "更新"}`);
     } catch (e: any) {
       const msg = String(e.message || e);
       setError(msg);
-      notify(`${dev?.name ?? deviceId} 失败：${msg}（${rid.slice(0, 8)}）`, true);
+      notify(`${dev?.name ?? deviceId} 操作失败：${msg}`, true);
     } finally {
       setPending(false);
     }
@@ -292,20 +309,17 @@ export default function App() {
 
   const onRetry = () => {
     if (!retryCommand) return;
-    void onCommand(retryCommand.deviceId, retryCommand.capability, retryCommand.value,
-                   retryCommand.requestId);
+    void onCommand(retryCommand.deviceId, retryCommand.capability, retryCommand.value, retryCommand.requestId);
   };
 
   const onReconnect = async (deviceId: string) => {
     const dev = devices.find((d) => d.id === deviceId);
     try {
       const res = await api.reconnect(deviceId);
-      setDevices((prev) =>
-        prev.map((d) => (d.id === deviceId
-          ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version,
-              updatedAt: res.updatedAt ?? d.updatedAt }
-          : d))
-      );
+      setDevices((prev) => prev.map((d) => (d.id === deviceId
+        ? { ...d, state: res.state ?? d.state, version: res.version ?? d.version,
+            updatedAt: res.updatedAt ?? d.updatedAt }
+        : d)));
       setError(null);
       notify(`${dev?.name ?? deviceId} 已重新连接`);
     } catch (e: any) {
@@ -313,34 +327,40 @@ export default function App() {
     }
   };
 
-  const onTrigger = async (scene: Scene) => {
+  const onTrigger = async (scene: Scene, roomId?: string) => {
     if (!scene.enabled) {
       notify(`场景「${scene.name}」已停用`, true);
       return;
     }
     setError(null);
-    setProgress(`场景 ${scene.name}：执行中`);
+    setBusyScene(scene.id);
     try {
-      const res = await api.trigger(scene.id, selectedRoom);
-      setSceneRun({ sceneName: scene.name, run: res });
-      notify(`场景「${scene.name}」完成：${res.total - res.failed}/${res.total}`);
+      const res = await api.trigger(scene.id, roomId);
+      setOverlay({ sceneName: scene.name, run: res });
+      if (res.results?.length) {
+        setDevices((prev) => prev.map((d) => {
+          const hit = res.results.find((r) => r.deviceId === d.id && r.ok && r.state);
+          return hit ? { ...d, state: hit.state as any, version: hit.version ?? d.version } : d;
+        }));
+      }
+      if (res.skipped?.length && !res.results?.length) {
+        notify(`场景「${scene.name}」条件未满足，未执行`);
+      }
     } catch (e: any) {
       notify(String(e.message || e), true);
     } finally {
-      // HTTP 已返回最终结果，不依赖 WebSocket 进度帧，断线时也不会卡在“执行中”。
-      setProgress("");
+      setBusyScene(null);
     }
   };
 
-  const onCarveRoom = async (parentId: string, name: string,
-                             polygon: number[][]): Promise<boolean> => {
+  const onCarveRoom = async (parentId: string, name: string, polygon: number[][]): Promise<boolean> => {
     try {
       const result = await api.carveRoom(parentId, { name, polygon });
       await loadAll();
       setSelectedRoom(result.room.id);
       setSelectedDevice(null);
       setSelectedFurniture(null);
-      notify(`已从「${result.parent.name}」扣出房间「${result.room.name}」`);
+      notify(`已从「${result.parent.name}」划分出房间「${result.room.name}」`);
       return true;
     } catch (e: any) {
       notify(String(e.message || e), true);
@@ -365,11 +385,8 @@ export default function App() {
     const roomChanged = patch.roomId !== current.roomId;
     const body: Partial<Furniture> = { name: patch.name };
     if (roomChanged) {
-      const bound = current.deviceId
-        ? devices.find((d) => d.id === current.deviceId)
-        : null;
-      if (bound && !window.confirm(
-        `换房会解除与设备「${bound.name}」的绑定，是否继续？`)) return;
+      const bound = current.deviceId ? devices.find((d) => d.id === current.deviceId) : null;
+      if (bound && !window.confirm(`换房会解除与设备「${bound.name}」的绑定，是否继续？`)) return;
       const room = rooms.find((r) => r.id === patch.roomId);
       const type = types.find((t) => t.id === current.typeId);
       if (!room || !type) {
@@ -387,6 +404,8 @@ export default function App() {
       const updated = await api.updateFurniture(id, body);
       setFurniture((prev) => prev.map((f) => (f.id === id ? updated : f)));
       if (roomChanged) {
+        const target = rooms.find((r) => r.id === updated.roomId);
+        if (target) setSelectedFloor(target.floorId ?? "F1");
         setSelectedRoom(updated.roomId);
         setSelectedFurniture(updated.id);
       }
@@ -443,21 +462,33 @@ export default function App() {
     }
   };
 
-  const onAddFurniture = async (typeId: string) => {
-    const t = types.find((x) => x.id === typeId);
-    if (!t) return;
+  const onAddFurniture = async (typeId: string, roomId: string) => {
+    const type = types.find((t) => t.id === typeId);
+    if (!type) return;
     try {
-      // 坐标交给后端按房间中心生成，避免固定 (60,60) 落到房间外。
-      const created = await api.addFurniture({
-        roomId: selectedRoom,
-        typeId,
-        name: t.name,
-      });
+      const created = await api.addFurniture({ roomId, typeId, name: type.name });
       setFurniture((prev) => [...prev, created]);
+      const target = rooms.find((r) => r.id === roomId);
+      if (target) setSelectedFloor(target.floorId ?? "F1");
+      setSelectedRoom(roomId);
       setSelectedFurniture(created.id);
       setSelectedDevice(null);
-      setLibraryOpen(false);
-      notify(`已添加「${created.name}」，可在控制面板旋转或删除`);
+      notify(`已添加「${created.name}」到「${rooms.find((r) => r.id === roomId)?.name ?? roomId}」`);
+    } catch (e: any) {
+      notify(String(e.message || e), true);
+    }
+  };
+
+  const onAddDevice = async (type: string, name: string, roomId: string) => {
+    try {
+      const created = await api.addDevice({ roomId, type, name: name || undefined });
+      setDevices((prev) => [...prev, created]);
+      const target = rooms.find((r) => r.id === roomId);
+      if (target) setSelectedFloor(target.floorId ?? "F1");
+      setSelectedRoom(roomId);
+      setSelectedDevice(created.id);
+      setSelectedFurniture(null);
+      notify(`已添加设备「${created.name}」`);
     } catch (e: any) {
       notify(String(e.message || e), true);
     }
@@ -492,31 +523,6 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-      if (e.key === "Escape") {
-        if (manageOpen) {
-          setManageOpen(false);
-          return;
-        }
-        if (view3d) {
-          setView3d(false);
-          return;
-        }
-        setSelectedFurniture(null);
-        setSelectedDevice(null);
-      }
-      if ((e.key === "Delete" || e.key === "Backspace") && selectedFurniture) {
-        e.preventDefault();
-        onDeleteFurniture(selectedFurniture);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selectedFurniture, furniture, view3d, manageOpen]);
-
   const onEnter3D = () => {
     if (!hasWebGL()) {
       notify("当前浏览器不支持 WebGL，已保持 2D 平面图", true);
@@ -525,407 +531,240 @@ export default function App() {
     setView3d(true);
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.key === "Escape") {
+        if (manageOpen) { setManageOpen(false); return; }
+        if (settingsOpen) { setSettingsOpen(false); return; }
+        if (view3d) { setView3d(false); return; }
+        setSelectedFurniture(null);
+        setSelectedDevice(null);
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedFurniture) {
+        e.preventDefault();
+        void onDeleteFurniture(selectedFurniture);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedFurniture, furniture, view3d, manageOpen, settingsOpen]);
+
+  const logout = () => {
+    setToken(null);
+    setUser(null);
+    setAuthState("required");
+    setView("home");
+  };
+
   if (authState === "checking") {
-    return (
-      <div className="boot">
-        <h1>正在校验登录状态…</h1>
-        <p className="hint">读取 /api/auth/status</p>
-      </div>
-    );
+    return <div className="boot"><h1>正在进入你的家…</h1><p className="hint">正在校验登录状态</p></div>;
   }
 
   if (authState === "required") {
-    return <LoginScreen configured={authConfigured}
-      onSuccess={() => { setAuthState("ready"); void loadAll().catch(() => undefined); }} />;
+    return (
+      <LoginScreen configured={authConfigured}
+        onSuccess={async () => {
+          try {
+            const me = await api.authMe();
+            setUser(me);
+          } catch {
+            setUser({ username: "root", displayName: "管理员", role: "admin" });
+          }
+          setAuthState("ready");
+        }} />
+    );
   }
 
   if (loadError) {
     return (
       <div className="boot">
-        <h1>无法连接后端</h1>
+        <h1>暂时无法连接家中中枢</h1>
         <p>{loadError}</p>
-        <p className="hint">请先在 server 目录执行：python -m uvicorn app.main:app --port 8000</p>
+        <p className="hint">请先在 server 目录启动后端服务。</p>
       </div>
     );
   }
 
   if (loading) {
     return (
-      <div className="app">
-        <header className="appbar">
-          <div className="brand">
-            <div className="logo">⌂</div>
-            <div><h1>智能家居</h1><p>正在载入空间与设备…</p></div>
-          </div>
-        </header>
-        <div className="roombar skeleton-roombar">
-          <div className="sk sk-chip" /><div className="sk sk-chip" /><div className="sk sk-chip" />
-        </div>
-        <div className="skeleton-layout">
-          <div className="sk sk-stage" />
-          <div className="sk sk-inspector" />
-        </div>
+      <div className="boot">
+        <h1>正在布置你的家…</h1>
+        <p className="hint">读取房间、设备与家具数据</p>
       </div>
     );
   }
 
+  const isAdmin = user?.role === "admin";
+  const navItems: { id: View; label: string; admin?: boolean }[] = [
+    { id: "home", label: "首页" },
+    { id: "rooms", label: "房间" },
+    { id: "scenes", label: "场景" },
+    { id: "audit", label: "审计日志", admin: true },
+  ];
+
   return (
-    <div className="app">
-      <header className="appbar">
-        <div className="brand">
-          <div className="logo">⌂</div>
+    <div className="app-shell">
+      <header className="topnav">
+        <div className="topnav-brand" onClick={() => setView("home")} role="button" tabIndex={0}>
+          <div className="brand-mark">⌂</div>
           <div>
-            <h1>智能家居</h1>
-            <p>第 18 组 · 全屋 {allOn}/{devices.length} 开启 · {onlineCount} 台在线</p>
+            <b>暖居</b>
+            <span>智能家居</span>
           </div>
         </div>
 
-        <div className="home-status">
-          <span className={online ? "status-dot online" : "status-dot"} />
-          <div>
-            <b>{online ? "家中一切正常" : "正在连接中枢"}</b>
-            <em>{rooms.length} 个空间 · {devices.length} 台设备 · {furniture.length} 件家具</em>
-          </div>
-        </div>
-
-        <div className="appbar-right">
-          <ThemeToggle theme={theme} onToggle={() => setTheme(theme === "dark" ? "light" : "dark")} />
-          <button className="ghost-btn" onClick={() => setSettingsOpen(true)}>运行配置</button>
-          <button className="ghost-btn" onClick={() => setAuditOpen(true)}>审计日志</button>
-          <button className="ghost-btn" onClick={() => setManageOpen(true)}>空间管理</button>
-          {authRequired && (
-            <button className="ghost-btn" onClick={() => { setToken(null); setAuthState("required"); }}>
-              退出
+        <nav className="topnav-tabs" aria-label="主导航">
+          {navItems.filter((item) => !item.admin || isAdmin).map((item) => (
+            <button key={item.id} className={view === item.id ? "nav-tab active" : "nav-tab"}
+              onClick={() => setView(item.id)}>
+              {item.label}
             </button>
+          ))}
+        </nav>
+
+        <div className="topnav-right">
+          <span className={online ? "nav-status online" : "nav-status"}>
+            <i /> {online ? "实时在线" : "重连中"}
+          </span>
+          <ThemeToggle theme={theme} onToggle={() => setTheme(theme === "dark" ? "light" : "dark")} />
+          {isAdmin && (
+            <>
+              <button className="ghost-btn" onClick={() => setManageOpen(true)}>空间管理</button>
+              <button className="ghost-btn" onClick={() => setSettingsOpen(true)}>运行配置</button>
+            </>
           )}
-          <button className={online ? "pill online" : "pill"} onClick={() => setInspectorOpen((v) => !v)}>
-            <i className="pulse" />{online ? "实时在线" : "重连中"}
-          </button>
+          <div className="nav-user">
+            <span className="nav-avatar">{(user?.displayName ?? "访客").slice(0, 1)}</span>
+            <div>
+              <b>{user?.displayName ?? "访客"}</b>
+              <em>{isAdmin ? `管理员 · ${user?.username ?? "root"}` : `普通用户 · ${user?.username ?? "user"}`}</em>
+            </div>
+          </div>
+          {authRequired && (
+            <button className="ghost-btn" onClick={logout}>退出</button>
+          )}
         </div>
       </header>
 
-      <nav className="roombar">
-        <div className="room-tabs">
-          {rooms.map((r) => {
-            const total = devices.filter((d) => d.roomId === r.id).length;
-            const on = devices.filter((d) => d.roomId === r.id && d.state?.power).length;
-            const offline = devices.filter((d) => d.roomId === r.id && d.state?.online === false).length;
-            return (
-              <button key={r.id} className={r.id === selectedRoom ? "room-tab active" : "room-tab"}
-                onClick={() => { setSelectedRoom(r.id); setSelectedDevice(null); setSelectedFurniture(null); }}>
-                <span className={offline ? "room-dot offline" : on ? "room-dot on" : "room-dot"} />
-                <span className="room-tab-name">{r.name}</span>
-                <em>{on}/{total}</em>
-              </button>
-            );
-          })}
-        </div>
+      <div className="page-scroll">
+        {view === "home" && (
+          <HomePage
+            user={user}
+            scenes={scenes}
+            devices={devices}
+            online={online}
+            busyScene={busyScene}
+            onTrigger={(scene) => void onTrigger(scene, undefined)}
+          />
+        )}
 
-        <div className="roombar-tools">
-          <div className="searchbar">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5" />
-              <path d="m16 16 4 4" />
-            </svg>
-            <input value={query} onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索设备或房间" />
-            {(query || typeFilter) && (
-              <button className="search-clear" onClick={() => { setQuery(""); setTypeFilter(""); }}
-                aria-label="清空筛选">×</button>
-            )}
-            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} aria-label="设备类别">
-              <option value="">全部</option>
-              {deviceTypes.map((t) => (
-                <option key={t.type} value={t.type}>{t.name}</option>
-              ))}
-            </select>
-
-            {searching && (
-              <div className="search-pop">
-                <div className="search-pop-head">
-                  <b>筛选结果</b>
-                  <span>{matchedDevices.length} 台设备</span>
-                </div>
-                {matchedDevices.slice(0, 7).map((d) => (
-                  <button key={d.id} className="search-item"
-                    onClick={() => {
-                      setSelectedDevice(d.id);
-                      setSelectedFurniture(null);
-                      setSelectedRoom(d.roomId);
-                      setQuery("");
-                      setTypeFilter("");
-                    }}>
-                    <span>{d.name}</span>
-                    <em>{rooms.find((r) => r.id === d.roomId)?.name ?? d.roomId}</em>
-                  </button>
-                ))}
-                {matchedDevices.length === 0 && (
-                  <p className="search-empty">未找到匹配设备，试试其他关键字。</p>
-                )}
-              </div>
-            )}
-          </div>
-          <button className="library-trigger" onClick={() => setLibraryOpen((v) => !v)}>
-            <span>+</span> 家具库
-          </button>
-          <button className="panel-trigger" onClick={() => setInspectorOpen((v) => !v)}>
-            {inspectorOpen ? "收起面板" : "控制面板"}
-          </button>
-        </div>
-      </nav>
-
-      <main className={inspectorOpen ? "workspace" : "workspace inspector-closed"}>
-        <section className="stage">
-          <div className="room-hero">
-            <div className="room-hero-main">
-              <span className="eyebrow">当前空间 · {selectedRoomData?.id ?? "--"}</span>
-              <h2>{selectedRoomData?.name ?? "未选择房间"}</h2>
-              <p>
-                {roomOn}/{roomDevices.length} 台设备开启 · {roomFurniture.length} 件家具
-                {roomDevices.filter((d) => d.state?.online === false).length
-                  ? ` · ${roomDevices.filter((d) => d.state?.online === false).length} 台离线` : ""}
-              </p>
-            </div>
-            <div className="room-hero-env">
-              <div><span>温度</span><b>{env ? env.temperature.toFixed(1) : "--"}<small>℃</small></b></div>
-              <div><span>湿度</span><b>{env ? env.humidity.toFixed(0) : "--"}<small>%</small></b></div>
-            </div>
-            <div className="room-hero-actions">
-              <button className="btn small" onClick={() => setLibraryOpen((v) => !v)}>+ 添加家具</button>
-              <button className="btn small" onClick={view3d ? () => setView3d(false) : onEnter3D}>
-                {view3d ? "返回 2D" : "3D 沙盘"}
-              </button>
-              <button className="btn small danger" onClick={onDeleteRoom}
-                title="房间内不能有设备或家具">
-                删除房间
-              </button>
-            </div>
-          </div>
-
-          <div className="scene-dock">
-            <div className="scene-dock-head">
-              <span className="eyebrow">快捷场景</span>
-              {progress && <span className="progress-pill">{progress}</span>}
-            </div>
-            <div className="scene-cards">
-              {scenes.map((s) => (
-                <button key={s.id} className={s.enabled ? "scene-card" : "scene-card disabled"}
-                  disabled={!s.enabled} title={s.enabled ? undefined : "该场景已停用"}
-                  onClick={() => onTrigger(s)}>
-                  <span className="scene-glyph"><SceneIcon sceneId={s.id} size={20} /></span>
-                  <span className="scene-text">
-                    <b>{s.name}</b>
-                    <em>{s.enabled ? (SCENE_DESC[s.id] ?? "一键执行") : "已停用"}</em>
-                  </span>
-                  <span className="scene-arrow">→</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {libraryOpen && (
-            <div className="library-pop">
-              <div className="library-head">
-                <div><b>家具库</b><span>添加到「{selectedRoomData?.name ?? selectedRoom}」</span></div>
-                <button className="icon-btn" onClick={() => setLibraryOpen(false)} aria-label="关闭家具库">×</button>
-              </div>
-              <div className="library-grid">
-                {types.map((t) => (
-                  <button key={t.id} className="library-item" onClick={() => onAddFurniture(t.id)}>
-                    <FurnitureTypeThumb typeId={t.id} size={30} />
-                    <span>{t.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {sceneRun && (
-            <SceneReport
-              sceneName={sceneRun.sceneName}
-              run={sceneRun.run}
-              devices={devices}
-              onClose={() => setSceneRun(null)}
-            />
-          )}
-          <div className="plan-area">
-            {view3d ? (
-              <Suspense fallback={<div className="scene3d scene3d-loading">正在载入全屋 3D 沙盘…</div>}>
-                <Scene3D
-                  key={theme}
-                  rooms={rooms}
-                  devices={devices}
-                  furniture={furniture}
-                  types={types}
-                  selectedRoom={selectedRoom}
-                  selectedDevice={selectedDevice}
-                  selectedFurniture={selectedFurniture}
-                  onSelectRoom={(id) => {
-                    setSelectedRoom(id);
-                    setSelectedDevice(null);
-                    setSelectedFurniture(null);
-                  }}
-                  onSelectDevice={(id) => {
-                    setSelectedDevice(id);
-                    setSelectedFurniture(null);
-                    const d = devices.find((x) => x.id === id);
-                    if (d) setSelectedRoom(d.roomId);
-                  }}
-                  onSelectFurniture={(id) => {
-                    setSelectedFurniture(id);
-                    setSelectedDevice(null);
-                    const f = furniture.find((x) => x.id === id);
-                    if (f) setSelectedRoom(f.roomId);
-                  }}
-                  onMoveFurniture={onMoveFurniture}
-                  onMoveDevice={onMoveDevice}
-                  onRotateFurniture={onSetFurnitureRotation}
-                  onRotateDevice={onRotateDevice}
-                  onExit={() => setView3d(false)}
-                />
-              </Suspense>
-            ) : (
-              <FloorPlan
-                rooms={rooms}
-                furniture={furniture}
-                types={types}
-                devices={devices}
-                selectedRoom={selectedRoom}
-                selectedDevice={selectedDevice}
-                selectedFurniture={selectedFurniture}
-                onSelectRoom={(id) => { setSelectedRoom(id); setSelectedDevice(null); setSelectedFurniture(null); }}
-                onSelectDevice={(id) => {
-                  setSelectedDevice(id);
-                  setSelectedFurniture(null);
-                  const d = devices.find((x) => x.id === id);
-                  if (d) setSelectedRoom(d.roomId);
-                }}
-                onSelectFurniture={(id) => {
-                  setSelectedFurniture(id);
-                  setSelectedDevice(null);
-                  const f = furniture.find((x) => x.id === id);
-                  if (f) setSelectedRoom(f.roomId);
-                }}
-                onMoveFurniture={onMoveFurniture}
-                onCarveRoom={onCarveRoom}
-                parentRoomId={selectedRoom}
-                onEnter3D={onEnter3D}
-                matchedIds={matchedIds}
-                searching={searching}
-              />
-            )}
-          </div>
-
-          <div className="insights">
-            <EnvChart samples={envHistory} roomName={selectedRoomData?.name ?? selectedRoom} />
-            <div className="metrics">
-              <div className="metric">
-                <span>本房间开启</span>
-                <b>{roomOn}<small> / {roomDevices.length}</small></b>
-                <em>{selectedRoomData?.name}</em>
-              </div>
-              <div className="metric">
-                <span>全屋开启</span>
-                <b>{allOn}<small> / {devices.length}</small></b>
-                <em>{progress || "实时同步中"}</em>
-              </div>
-              <div className="metric">
-                <span>在线设备</span>
-                <b>{onlineCount}<small> / {devices.length}</small></b>
-                <em>{devices.length - onlineCount ? "存在离线设备" : "全部在线"}</em>
-              </div>
-              <div className="metric">
-                <span>房间家具</span>
-                <b>{roomFurniture.length}<small> 件</small></b>
-                <em>可拖动、旋转与绑定</em>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <aside className={inspectorOpen ? "inspector open" : "inspector"}>
-          <div className="inspector-grip" onClick={() => setInspectorOpen((v) => !v)}>
-            <span />
-          </div>
-          <div className="inspector-head">
-            <div>
-              <b>控制面板</b>
-              <span>{currentDevice?.name ?? currentFurniture?.name ?? selectedRoomData?.name ?? "本房间"}</span>
-            </div>
-            <button className="icon-btn" onClick={() => setInspectorOpen(false)}
-              aria-label="收起控制面板">×</button>
-          </div>
-          <DevicePanel
-            device={currentDevice}
-            roomDevices={roomDevices}
-            roomFurniture={roomFurniture}
-            rooms={rooms}
-            furniture={currentFurniture}
-            onSelect={(id) => {
-              if (!id) { setSelectedDevice(null); return; }
-              setSelectedDevice(id);
-              setSelectedFurniture(null);
-              const d = devices.find((x) => x.id === id);
-              if (d) setSelectedRoom(d.roomId);
-            }}
-            onCommand={onCommand}
-            onRetry={onRetry}
-            onReconnect={onReconnect}
+        {view === "rooms" && (
+          <RoomsPage
+            allRooms={rooms}
+            devices={devices}
+            furniture={furniture}
+            types={types}
+            deviceTypes={deviceTypes}
+            openings={openings}
+            floors={floors}
+            selectedFloor={selectedFloor}
+            selectedRoom={selectedRoom}
+            selectedDevice={selectedDevice}
+            selectedFurniture={selectedFurniture}
+            view3d={view3d}
+            env={env}
+            envHistory={envHistory}
+            theme={theme}
+            online={online}
+            isAdmin={isAdmin}
+            pending={pending}
+            error={error}
             canRetry={!!retryCommand && retryCommand.deviceId === currentDevice?.id}
+            query={query}
+            typeFilter={typeFilter}
+            searching={searching}
+            matchedIds={matchedIds}
+            onSelectFloor={onSelectFloor}
+            onAddFloor={onAddFloor}
+            onDeleteFloor={onDeleteFloor}
+            onSelectRoom={setSelectedRoom}
+            onSelectDevice={setSelectedDevice}
+            onSelectFurniture={setSelectedFurniture}
+            onToggle3D={() => setView3d((v) => !v)}
+            onEnter3D={onEnter3D}
+            onDeleteRoom={onDeleteRoom}
+            onApplyTemplate={onApplyTemplate}
+            onCarveRoom={onCarveRoom}
+            onMoveFurniture={onMoveFurniture}
+            onMoveDevice={onMoveDevice}
+            onRotateDevice={onRotateDevice}
+            onSetFurnitureRotation={onSetFurnitureRotation}
             onBindFurniture={onBindFurniture}
             onUpdateFurniture={onUpdateFurniture}
             onRotateFurniture={onRotateFurniture}
             onDeleteFurniture={onDeleteFurniture}
-            pending={pending}
-            error={error}
+            onAddFurniture={onAddFurniture}
+            onAddDevice={onAddDevice}
+            onCommand={onCommand}
+            onRetry={onRetry}
+            onReconnect={onReconnect}
+            setQuery={setQuery}
+            setTypeFilter={setTypeFilter}
           />
-        </aside>
-
-      </main>
-
-      <footer className={logOpen ? "logbar open" : "logbar"}>
-        <button className="log-toggle" onClick={() => setLogOpen((v) => !v)}>
-          <b>事件记录</b>
-          <span>{events[0] ? `${events[0].time} · ${events[0].text}` : "暂无事件"}</span>
-          <em>{logOpen ? "收起" : "展开"}</em>
-        </button>
-        {logOpen && (
-          <div className="log-list">
-            {events.length === 0 ? <p className="hint">暂无事件</p> : events.map((e) => (
-              <div key={e.id} className={e.bad ? "log-row bad" : "log-row"}>
-                <span>{e.time}</span><b>{e.text}</b>
-              </div>
-            ))}
-          </div>
         )}
-      </footer>
+
+        {view === "scenes" && (
+          <ScenesPage
+            rooms={rooms}
+            devices={devices}
+            deviceTypes={deviceTypes}
+            scenes={scenes}
+            customScenes={customScenes}
+            onReload={loadAll}
+            onTrigger={(scene) => void onTrigger(scene, undefined)}
+            notify={notify}
+          />
+        )}
+
+        {view === "audit" && (isAdmin ? (
+          <AuditPage rooms={rooms} notify={notify} />
+        ) : (
+          <div className="page"><div className="empty-state"><b>仅管理员可以查看审计日志</b></div></div>
+        ))}
+      </div>
+
+      {overlay && (
+        <QuickActionOverlay sceneName={overlay.sceneName} run={overlay.run}
+          devices={devices} onDone={() => setOverlay(null)} />
+      )}
 
       {toast && <div className={toast.bad ? "toast bad" : "toast"}>{toast.text}</div>}
 
-      {manageOpen && (
+      {manageOpen && isAdmin && (
         <ManageDialog
           rooms={rooms}
           devices={devices}
           furniture={furniture}
           furnitureTypes={types}
           deviceTypes={deviceTypes}
+          floors={floors}
           onClose={() => setManageOpen(false)}
           onChanged={loadAll}
           notify={notify}
         />
       )}
 
-      {settingsOpen && (
+      {settingsOpen && isAdmin && (
         <SettingsDialog
           devices={devices}
           onClose={() => setSettingsOpen(false)}
           notify={notify}
           onConfigChanged={loadAll}
-          onOpenAudit={() => { setSettingsOpen(false); setAuditOpen(true); }}
+          onOpenAudit={() => { setSettingsOpen(false); setView("audit"); }}
         />
       )}
-
-      {auditOpen && <AuditLogDialog onClose={() => setAuditOpen(false)} />}
 
       {new URLSearchParams(window.location.search).get("perf") === "1" && <PerfMeter />}
     </div>

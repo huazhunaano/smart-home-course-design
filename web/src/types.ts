@@ -2,7 +2,36 @@ export type Wall = [number, number, number, number];
 
 export type Room = {
   id: string; name: string; polygon: number[][]; walls?: Wall[]; sort?: number;
-  parentId?: string | null;
+  parentId?: string | null; floorId?: string;
+};
+
+export type Floor = {
+  id: string; name: string; sort: number; elevation: number; roomCount?: number;
+};
+
+export type Opening = {
+  id: string; roomId: string; kind: "door" | "window";
+  x1: number; y1: number; x2: number; y2: number; swing: number;
+};
+
+export type User = {
+  username: string; displayName: string; role: "admin" | "user"; authRequired?: boolean;
+};
+
+export type SceneAction = {
+  deviceId: string; capability: string; value: unknown;
+};
+
+export type CustomScene = {
+  name: string; actions: SceneAction[];
+  conditions?: Record<string, any>; enabled?: boolean;
+};
+
+export type AuditLogEntry = {
+  id: number; ts: string; actor: string; actorRole: string;
+  action: string; targetType: string; targetId: string | null;
+  targetName: string | null; roomId: string | null;
+  detail: any; result: string;
 };
 
 export type DeviceState = Record<string, any>;
@@ -43,7 +72,7 @@ export type DeviceType = {
   state: DeviceState;
 };
 
-export type Scene = { id: string; name: string; enabled: boolean };
+export type Scene = { id: string; name: string; enabled: boolean; custom?: boolean };
 
 export type EnvSample = {
   id?: number;
