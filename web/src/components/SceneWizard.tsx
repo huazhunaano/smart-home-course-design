@@ -109,10 +109,14 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
   const [name, setName] = useState(editing?.scene.name ?? "");
   const [sceneId] = useState(
     editing?.id ?? `custom_${Date.now().toString(36)}${Math.floor(Math.random() * 90 + 10)}`);
-  const [roomId, setRoomId] = useState(() => {
-    const first = editing?.scene.actions?.[0]?.deviceId;
-    const device = devices.find((d) => d.id === first);
-    return device?.roomId ?? rooms[0]?.id ?? "";
+  const [roomIds, setRoomIds] = useState<string[]>(() => {
+    const roomSet = new Set<string>();
+    for (const action of editing?.scene.actions ?? []) {
+      const device = devices.find((d) => d.id === action.deviceId);
+      if (device?.roomId) roomSet.add(device.roomId);
+    }
+    if (roomSet.size) return Array.from(roomSet);
+    return rooms[0] ? [rooms[0].id] : [];
   });
   const [picked, setPicked] = useState<string[]>(() =>
     Array.from(new Set((editing?.scene.actions ?? []).map((a) => a.deviceId))));
@@ -130,8 +134,19 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
   const [busy, setBusy] = useState(false);
 
   const roomDevices = useMemo(
-    () => devices.filter((d) => d.roomId === roomId && (CAPS_BY_TYPE[d.type] ?? []).length > 0),
-    [devices, roomId]);
+    () => devices.filter((d) => roomIds.includes(d.roomId)
+      && (CAPS_BY_TYPE[d.type] ?? []).length > 0),
+    [devices, roomIds]);
+
+  const toggleRoom = (id: string) => {
+    if (roomIds.includes(id)) {
+      setRoomIds((prev) => prev.filter((x) => x !== id));
+      setPicked((prev) => prev.filter((pid) =>
+        devices.find((d) => d.id === pid)?.roomId !== id));
+    } else {
+      setRoomIds((prev) => [...prev, id]);
+    }
+  };
 
   const toggleDevice = (id: string) => {
     setPicked((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
@@ -161,7 +176,7 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
   }, [picked, configs, devices]);
 
   const canNext = step === 1 ? name.trim().length > 0
-    : step === 2 ? !!roomId
+    : step === 2 ? roomIds.length > 0
     : step === 3 ? picked.length > 0
     : true;
 
@@ -223,16 +238,21 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
 
           {step === 2 && (
             <div className="wizard-panel">
-              <h3>选择房间</h3>
-              <p className="hint">先选择要设置设备所在的房间。</p>
+              <h3>选择房间（可多选）</h3>
+              <p className="hint">可一次选择多个房间，下一步会把所选房间的可控设备汇总在一起。已选 {roomIds.length} 个房间。</p>
               <div className="wizard-room-grid">
                 {rooms.map((room) => {
                   const count = devices.filter((d) => d.roomId === room.id
                     && (CAPS_BY_TYPE[d.type] ?? []).length > 0).length;
+                  const active = roomIds.includes(room.id);
                   return (
-                    <button key={room.id} className={roomId === room.id ? "wizard-room active" : "wizard-room"}
-                      onClick={() => { setRoomId(room.id); setPicked([]); }}>
-                      <b>{room.name}</b>
+                    <button key={room.id} type="button"
+                      className={active ? "wizard-room active" : "wizard-room"}
+                      aria-pressed={active} onClick={() => toggleRoom(room.id)}>
+                      <span className="wizard-room-top">
+                        <b>{room.name}</b>
+                        <span className="wizard-check">{active ? "✓" : ""}</span>
+                      </span>
                       <span>{count} 台可控设备</span>
                     </button>
                   );
@@ -244,23 +264,35 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
           {step === 3 && (
             <div className="wizard-panel">
               <h3>选择设备（可多选）</h3>
-              <p className="hint">已选择 {picked.length} 台，下一步可分别设置开关、温度、亮度等。</p>
+              <p className="hint">
+                已选择 {roomIds.length} 个房间、{picked.length} 台设备；下一步可分别设置开关、温度、亮度等。
+              </p>
               {roomDevices.length === 0 ? (
-                <div className="empty-state"><b>这个房间没有可控设备</b><span>请返回上一步选择其他房间。</span></div>
+                <div className="empty-state"><b>所选房间没有可控设备</b><span>请返回上一步多选其他房间。</span></div>
               ) : (
-                <div className="wizard-device-grid">
-                  {roomDevices.map((device) => {
-                    const active = picked.includes(device.id);
-                    return (
-                      <button key={device.id} className={active ? "wizard-device active" : "wizard-device"}
-                        onClick={() => toggleDevice(device.id)}>
-                        <span className="wizard-device-icon"><DeviceIcon type={device.type} size={22} /></span>
-                        <span className="wizard-device-name">{device.name}</span>
-                        <span className="wizard-check">{active ? "✓" : ""}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                rooms.filter((room) => roomIds.includes(room.id)).map((room) => {
+                  const list = roomDevices.filter((d) => d.roomId === room.id);
+                  if (!list.length) return null;
+                  return (
+                    <div key={room.id} className="wizard-device-group">
+                      <h4>{room.name}<span>{list.length} 台可控设备</span></h4>
+                      <div className="wizard-device-grid">
+                        {list.map((device) => {
+                          const active = picked.includes(device.id);
+                          return (
+                            <button key={device.id} type="button"
+                              className={active ? "wizard-device active" : "wizard-device"}
+                              aria-pressed={active} onClick={() => toggleDevice(device.id)}>
+                              <span className="wizard-device-icon"><DeviceIcon type={device.type} size={22} /></span>
+                              <span className="wizard-device-name">{device.name}</span>
+                              <span className="wizard-check">{active ? "✓" : ""}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
           )}
@@ -279,6 +311,9 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
                     <div className="wizard-config-head">
                       <span className="wizard-device-icon"><DeviceIcon type={device.type} size={20} /></span>
                       <b>{device.name}</b>
+                      <span className="wizard-device-room">
+                        {rooms.find((r) => r.id === device.roomId)?.name ?? device.roomId}
+                      </span>
                       <button className="icon-btn text danger" onClick={() => setPicked((prev) => prev.filter((x) => x !== id))}>
                         移除
                       </button>
@@ -327,7 +362,9 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
           {step === 5 && (
             <div className="wizard-panel">
               <h3>确认场景内容</h3>
-              <p className="hint">场景「{name.trim() || "未命名"}」共 {actions.length} 项设备设置。</p>
+              <p className="hint">
+                场景「{name.trim() || "未命名"}」共 {actions.length} 项设备设置，涉及 {roomIds.length} 个房间。
+              </p>
               <div className="wizard-summary">
                 {actions.map((action, index) => (
                   <div key={`${action.deviceId}-${action.capability}-${index}`} className="wizard-summary-row">
