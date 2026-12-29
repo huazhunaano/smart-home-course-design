@@ -262,6 +262,7 @@ class CsvImportIn(BaseModel):
 class ConfigIn(BaseModel):
     climate: dict | None = None
     sceneConditions: dict | None = None
+    weather: dict | None = None
     automation: dict | None = None
     customScenes: dict | None = None
     logs: dict | None = None
@@ -650,7 +651,7 @@ async def trigger(request: Request, scene_id: str, room_id: str | None = None,
             raise DomainError("NO_ENV_SAMPLE", "该房间暂无环境采样", 404)
         env = {"roomId": None, "temperature": 26.0, "humidity": 55.0}
     # 优先使用 Open-Meteo 室外天气；不可用时按室内值估算并在响应中明确标记。
-    outdoor_info = weather.get_outdoor()
+    outdoor_info = weather.get_outdoor(settings=cfg.get("weather"))
     outdoor = outdoor_info.get("temperature") if outdoor_info.get("available") else env.get("outdoor")
     outdoor_estimated = outdoor is None
     outdoor_value = float(env["temperature"] if outdoor_estimated else outdoor)
@@ -818,7 +819,8 @@ async def climate_tick(season: str | None = None):
 # ---------- 室外天气 / E1 自动化 / 演示数据 / E3 自然语言 ----------
 @app.get("/api/weather/outdoor")
 def weather_outdoor(force: bool = False):
-    return weather.get_outdoor(force=force)
+    cfg = load_config(repo)
+    return weather.get_outdoor(force=force, settings=cfg.get("weather"))
 
 
 @app.get("/api/automation/decisions")

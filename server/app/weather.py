@@ -2,7 +2,8 @@
 """室外天气：通过 Open-Meteo 免费接口获取真实室外温度与湿度（无 API Key）。
 
 数据许可与署名：Open-Meteo（CC BY 4.0，https://open-meteo.com/）。
-环境变量可覆盖城市/经纬度；网络不可用时回退到最近一次缓存并标记 stale。
+位置可由管理员“运行配置 → 天气位置”保存（优先），也可用环境变量覆盖默认值；
+网络不可用时回退到同位置最近一次缓存并标记 stale。
 """
 from __future__ import annotations
 
@@ -20,20 +21,34 @@ DEFAULT_LON = 121.4737
 TTL_SECONDS = 600
 
 _lock = threading.Lock()
-_cache: dict = {"data": None, "ts": 0.0}
+# key = city|lat|lon -> (timestamp, data)
+_cache: dict[str, tuple[float, dict]] = {}
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def _config() -> tuple[str, float, float]:
+def _env_config() -> tuple[str, float, float]:
     city = os.environ.get("SMART_HOME_WEATHER_CITY", DEFAULT_CITY)
     try:
         lat = float(os.environ.get("SMART_HOME_WEATHER_LAT", DEFAULT_LAT))
         lon = float(os.environ.get("SMART_HOME_WEATHER_LON", DEFAULT_LON))
     except ValueError:
         lat, lon = DEFAULT_LAT, DEFAULT_LON
+    return city, lat, lon
+
+
+def _config(settings: dict | None = None) -> tuple[str, float, float]:
+    env_city, env_lat, env_lon = _env_config()
+    if not settings:
+        return env_city, env_lat, env_lon
+    try:
+        city = str(settings.get("city") or env_city).strip() or env_city
+        lat = float(settings.get("latitude", env_lat))
+        lon = float(settings.get("longitude", env_lon))
+    except (TypeError, ValueError):
+        city, lat, lon = env_city, env_lat, env_lon
     return city, lat, lon
 
 
@@ -54,19 +69,21 @@ def _request_open_meteo(lat: float, lon: float) -> tuple[float, float]:
     return float(current["temperature_2m"]), float(current["relative_humidity_2m"])
 
 
-def get_outdoor(force: bool = False) -> dict:
-    city, lat, lon = _config()
+def get_outdoor(force: bool = False, settings: dict | None = None) -> dict:
+    city, lat, lon = _config(settings)
+    key = f"{city}|{lat:.4f}|{lon:.4f}"
     now = time.time()
     with _lock:
-        cached = _cache["data"]
-        if not force and cached is not None and now - _cache["ts"] < TTL_SECONDS:
-            return {**cached, "stale": False}
+        entry = _cache.get(key)
+        if not force and entry is not None and now - entry[0] < TTL_SECONDS:
+            return {**entry[1], "stale": False}
     if os.environ.get("SMART_HOME_WEATHER_OFFLINE", "").lower() in ("1", "true", "on"):
         with _lock:
-            cached = _cache["data"]
-        if cached is not None:
-            return {**cached, "stale": True, "error": "offline"}
-        return {"available": False, "city": city, "temperature": None, "humidity": None,
+            entry = _cache.get(key)
+        if entry is not None:
+            return {**entry[1], "stale": True, "error": "offline"}
+        return {"available": False, "city": city, "latitude": lat, "longitude": lon,
+                "temperature": None, "humidity": None,
                 "source": "Open-Meteo", "fetchedAt": None, "stale": True,
                 "error": "offline"}
     try:
@@ -78,14 +95,13 @@ def get_outdoor(force: bool = False) -> dict:
             "error": None,
         }
         with _lock:
-            _cache["data"] = data
-            _cache["ts"] = time.time()
+            _cache[key] = (time.time(), data)
         return data
-    except Exception as exc:  # 网络/解析失败时保留可用缓存
+    except Exception as exc:  # 网络/解析失败时保留同位置缓存
         with _lock:
-            cached = _cache["data"]
-        if cached is not None:
-            return {**cached, "stale": True, "error": f"{type(exc).__name__}: {exc}"}
+            entry = _cache.get(key)
+        if entry is not None:
+            return {**entry[1], "stale": True, "error": f"{type(exc).__name__}: {exc}"}
         return {"available": False, "city": city, "latitude": lat, "longitude": lon,
                 "temperature": None, "humidity": None, "source": "Open-Meteo",
                 "fetchedAt": None, "stale": True,
@@ -94,5 +110,4 @@ def get_outdoor(force: bool = False) -> dict:
 
 def clear_cache() -> None:
     with _lock:
-        _cache["data"] = None
-        _cache["ts"] = 0.0
+        _cache.clear()

@@ -154,9 +154,16 @@ export type AutomationConfig = {
   manualOverrideSeconds: number;
 };
 
+export type WeatherConfig = {
+  city: string;
+  latitude: number;
+  longitude: number;
+};
+
 export type AppConfig = {
   climate: Record<string, number>;
   sceneConditions: Record<string, any>;
+  weather: WeatherConfig;
   automation: AutomationConfig;
   customScenes: Record<string, any>;
   logs: Record<string, number>;
