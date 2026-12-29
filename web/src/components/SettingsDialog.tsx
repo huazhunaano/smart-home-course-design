@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { AppConfig, AutomationConfig, AutomationDecision, Device } from "../types";
+import type { AppConfig, AutomationConfig, AutomationDecision, Device, WeatherConfig } from "../types";
 
 type Props = {
   devices: Device[];
@@ -48,6 +48,7 @@ const RULE_LABELS: Record<string, string> = {
 export function SettingsDialog({ onClose, notify, onConfigChanged, onDemoSwitched, onOpenAudit }: Props) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [climate, setClimate] = useState<Record<string, number>>({});
+  const [weather, setWeather] = useState<WeatherConfig | null>(null);
   const [automation, setAutomation] = useState<AutomationConfig | null>(null);
   const [audit, setAudit] = useState<any[]>([]);
   const [autoLogs, setAutoLogs] = useState<AutomationDecision[]>([]);
@@ -59,6 +60,7 @@ export function SettingsDialog({ onClose, notify, onConfigChanged, onDemoSwitche
     ]);
     setConfig(next);
     setClimate(next.climate);
+    setWeather(next.weather);
     setAutomation(next.automation);
     setAudit(rows);
     setAutoLogs(autoRows);
@@ -69,10 +71,18 @@ export function SettingsDialog({ onClose, notify, onConfigChanged, onDemoSwitche
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveSettings = async () => {
-    if (!automation) return;
+    if (!automation || !weather) return;
+    if (!weather.city.trim()) {
+      notify("请填写天气城市名称", true);
+      return;
+    }
     setBusy(true);
     try {
-      await api.updateConfig({ climate, automation });
+      await api.updateConfig({ climate, automation, weather: {
+        city: weather.city.trim(),
+        latitude: Number(weather.latitude),
+        longitude: Number(weather.longitude),
+      } });
       await refresh();
       await onConfigChanged();
       notify("温控与环境自适应配置已保存并立即生效");
@@ -139,6 +149,33 @@ export function SettingsDialog({ onClose, notify, onConfigChanged, onDemoSwitche
               </label>
             ))}
           </div>
+
+          <h3 className="settings-title">天气位置（Open-Meteo）</h3>
+          <p className="hint">
+            城市用于界面显示，经纬度用于请求真实室外温湿度；修改并保存后会按新位置重新获取（无需重启后端）。
+          </p>
+          {weather && (
+            <div className="settings-grid">
+              <label>
+                城市名称
+                <input value={weather.city} maxLength={40}
+                  placeholder="例如：上海"
+                  onChange={(e) => setWeather({ ...weather, city: e.target.value })} />
+              </label>
+              <label>
+                纬度（-90 ~ 90）
+                <input type="number" step={0.0001} min={-90} max={90}
+                  value={weather.latitude}
+                  onChange={(e) => setWeather({ ...weather, latitude: Number(e.target.value) })} />
+              </label>
+              <label>
+                经度（-180 ~ 180）
+                <input type="number" step={0.0001} min={-180} max={180}
+                  value={weather.longitude}
+                  onChange={(e) => setWeather({ ...weather, longitude: Number(e.target.value) })} />
+              </label>
+            </div>
+          )}
 
           <h3 className="settings-title">环境自适应（E1）</h3>
           <p className="hint">

@@ -181,21 +181,21 @@ export default function App() {
     }
   }, []);
 
+  const loadOutdoor = useCallback(async (force = false) => {
+    try {
+      const value = await api.weatherOutdoor(force);
+      setOutdoor(value);
+    } catch {
+      setOutdoor(null);
+    }
+  }, []);
+
   useEffect(() => {
     if (authState !== "ready") return;
-    let cancelled = false;
-    const loadWeather = () => {
-      api.weatherOutdoor()
-        .then((value) => { if (!cancelled) setOutdoor(value); })
-        .catch(() => { if (!cancelled) setOutdoor(null); });
-    };
-    loadWeather();
-    const timer = window.setInterval(loadWeather, 600000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [authState]);
+    void loadOutdoor();
+    const timer = window.setInterval(() => void loadOutdoor(), 600000);
+    return () => window.clearInterval(timer);
+  }, [authState, loadOutdoor]);
 
   useEffect(() => {
     if (!selectedRoom) {
@@ -359,8 +359,14 @@ export default function App() {
     }
   };
 
+  const refreshAfterConfig = useCallback(async () => {
+    await loadAll();
+    await loadOutdoor(true);
+  }, [loadAll, loadOutdoor]);
+
   const onDemoSwitched = async () => {
     await loadAll();
+    await loadOutdoor(true);
     setSelectedDevice(null);
     setSelectedFurniture(null);
     setOverlay(null);
@@ -803,7 +809,7 @@ export default function App() {
           devices={devices}
           onClose={() => setSettingsOpen(false)}
           notify={notify}
-          onConfigChanged={loadAll}
+          onConfigChanged={refreshAfterConfig}
           onDemoSwitched={onDemoSwitched}
           onOpenAudit={() => { setSettingsOpen(false); setView("audit"); }}
         />

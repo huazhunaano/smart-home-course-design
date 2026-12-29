@@ -848,3 +848,30 @@ def test_demo_switch_blank_and_full(client):
     assert floors["F1"]["roomCount"] == 9 and floors["F2"]["roomCount"] == 7
     logs = client.get("/api/audit/logs", params={"action": "demo.switch"}).json()
     assert len(logs["items"]) >= 2
+
+
+def test_weather_location_configurable_by_admin(client, monkeypatch):
+    from app import weather
+
+    calls = []
+    monkeypatch.delenv("SMART_HOME_WEATHER_OFFLINE", raising=False)
+    monkeypatch.setattr(weather, "_request_open_meteo",
+                        lambda lat, lon: (calls.append((lat, lon)) or (5.5, 42.0)))
+    weather.clear_cache()
+    res = client.put("/api/config", json={"weather": {
+        "city": "北京", "latitude": 39.9042, "longitude": 116.4074,
+    }})
+    assert res.status_code == 200 and "weather" in res.json()["changed"]
+    assert res.json()["config"]["weather"]["city"] == "北京"
+    outdoor = client.get("/api/weather/outdoor", params={"force": "true"}).json()
+    assert outdoor["available"] is True and outdoor["city"] == "北京"
+    assert outdoor["temperature"] == 5.5 and outdoor["humidity"] == 42
+    assert calls and abs(calls[-1][0] - 39.9042) < 1e-6 and abs(calls[-1][1] - 116.4074) < 1e-6
+
+    assert client.put("/api/config", json={"weather": {"city": ""}}).status_code == 400
+    assert client.put("/api/config", json={"weather": {"latitude": 100}}).status_code == 400
+    assert client.put("/api/config", json={"weather": {"unknown": 1}}).status_code == 400
+    # 恢复默认上海
+    client.put("/api/config", json={"weather": {
+        "city": "上海", "latitude": 31.2304, "longitude": 121.4737,
+    }})

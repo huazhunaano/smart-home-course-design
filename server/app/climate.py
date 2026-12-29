@@ -50,11 +50,12 @@ class ClimateLoop:
         self.repo = repo
         self.control = control
         self.climate = ClimatePolicy()
-        self.weather_provider = weather_provider or weather.get_outdoor
+        self.weather_provider = weather_provider or (
+            lambda settings=None: weather.get_outdoor(settings=settings))
 
-    def _outdoor(self) -> dict:
+    def _outdoor(self, settings: dict | None = None) -> dict:
         try:
-            info = self.weather_provider()
+            info = self.weather_provider(settings=settings)
             if isinstance(info, dict) and info.get("available") and info.get("temperature") is not None:
                 return info
         except Exception:
@@ -68,7 +69,7 @@ class ClimateLoop:
         auto_cfg = {**DEFAULT_CONFIG["automation"], **(cfg.get("automation") or {})}
         season = season or self.climate.season_of((now or datetime.now()).month)
         hysteresis = float(climate_cfg.get("hysteresis", 1.0))
-        outdoor_info = self._outdoor()
+        outdoor_info = self._outdoor(cfg.get("weather"))
         outdoor = float(outdoor_info["temperature"]) if outdoor_info.get("available") else None
         manual = self.repo.manual_override_devices(
             int(auto_cfg.get("manualOverrideSeconds", 1800)))

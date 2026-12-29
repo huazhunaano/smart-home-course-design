@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
 
 from .errors import DomainError
@@ -37,6 +38,11 @@ DEFAULT_CONFIG: dict = {
                   "seasons": list(SEASONS)},
         "night": {"presence": "any", "timeRange": ["21:00", "07:00"],
                   "seasons": list(SEASONS)},
+    },
+    "weather": {
+        "city": os.environ.get("SMART_HOME_WEATHER_CITY", "上海"),
+        "latitude": float(os.environ.get("SMART_HOME_WEATHER_LAT", 31.2304)),
+        "longitude": float(os.environ.get("SMART_HOME_WEATHER_LON", 121.4737)),
     },
     "automation": {
         "enabled": True,
@@ -160,6 +166,22 @@ def validate_patch(patch: dict) -> None:
                     raise DomainError("CONFIG_INVALID",
                                       f"自定义场景 {sid} 第 {idx} 条动作 delay 需在 0–60 秒", 400)
             _validate_conditions(item.get("conditions") or {}, f"customScenes.{sid}.conditions")
+
+    if "weather" in patch:
+        weather = patch["weather"]
+        if not isinstance(weather, dict):
+            raise DomainError("CONFIG_INVALID", "weather 必须是对象", 400)
+        if "city" in weather:
+            city = weather["city"]
+            if not isinstance(city, str) or not city.strip() or len(city.strip()) > 40:
+                raise DomainError("CONFIG_INVALID", "weather.city 需为 1–40 个字符", 400)
+        if "latitude" in weather:
+            _number(weather["latitude"], "weather.latitude", -90, 90)
+        if "longitude" in weather:
+            _number(weather["longitude"], "weather.longitude", -180, 180)
+        unknown = set(weather) - {"city", "latitude", "longitude"}
+        if unknown:
+            raise DomainError("CONFIG_INVALID", f"未知天气配置：{', '.join(sorted(unknown))}", 400)
 
     if "automation" in patch:
         auto = patch["automation"]
