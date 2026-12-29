@@ -39,6 +39,12 @@ class SimulatedDriver:
         with self._lock:
             return copy.deepcopy(self._state)
 
+    def set_state_values(self, values: dict) -> dict:
+        """传感器模拟：直接更新模拟器内存状态，供自动化演示与测试使用。"""
+        with self._lock:
+            self._state.update(values)
+            return copy.deepcopy(self._state)
+
     async def execute(self, cmd: dict, timeout: float = 1.0) -> dict:
         started = time.perf_counter()
         await asyncio.sleep(0.02)

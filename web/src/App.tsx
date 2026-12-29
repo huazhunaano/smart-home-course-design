@@ -13,7 +13,7 @@ import { ScenesPage } from "./pages/ScenesPage";
 import { AuditPage } from "./pages/AuditPage";
 import type {
   CustomScene, Device, DeviceType, EnvSample, Floor, Furniture, FurnitureType,
-  Opening, Room, Scene, SceneRun, User,
+  Opening, OutdoorWeather, Room, Scene, SceneRun, User,
 } from "./types";
 import { useRealtime } from "./useRealtime";
 
@@ -54,6 +54,7 @@ export default function App() {
   const [openings, setOpenings] = useState<Opening[]>([]);
   const [env, setEnv] = useState<Env>(null);
   const [envHistory, setEnvHistory] = useState<EnvSample[]>([]);
+  const [outdoor, setOutdoor] = useState<OutdoorWeather | null>(null);
   const [overlay, setOverlay] = useState<{ sceneName: string; run: SceneRun } | null>(null);
   const [busyScene, setBusyScene] = useState<string | null>(null);
   const [retryCommand, setRetryCommand] = useState<CommandReq | null>(null);
@@ -181,7 +182,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!selectedRoom) return;
+    if (authState !== "ready") return;
+    let cancelled = false;
+    const loadWeather = () => {
+      api.weatherOutdoor()
+        .then((value) => { if (!cancelled) setOutdoor(value); })
+        .catch(() => { if (!cancelled) setOutdoor(null); });
+    };
+    loadWeather();
+    const timer = window.setInterval(loadWeather, 600000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authState]);
+
+  useEffect(() => {
+    if (!selectedRoom) {
+      setEnv(null);
+      setEnvHistory([]);
+      return;
+    }
     let cancelled = false;
     api.env(selectedRoom)
       .then((value) => { if (!cancelled) setEnv(value); })
@@ -325,6 +346,24 @@ export default function App() {
     } catch (e: any) {
       notify(`${dev?.name ?? deviceId} 重新连接失败：${String(e.message || e)}`, true);
     }
+  };
+
+  const onSimulateSensor = async (deviceId: string, patch: Record<string, unknown>) => {
+    const before = devices.find((d) => d.id === deviceId);
+    try {
+      const updated = await api.simulateSensor(deviceId, patch);
+      setDevices((prev) => prev.map((d) => (d.id === deviceId ? updated : d)));
+      notify(`${before?.name ?? deviceId} 模拟值已更新`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    }
+  };
+
+  const onDemoSwitched = async () => {
+    await loadAll();
+    setSelectedDevice(null);
+    setSelectedFurniture(null);
+    setOverlay(null);
   };
 
   const onTrigger = async (scene: Scene, roomId?: string) => {
@@ -656,6 +695,7 @@ export default function App() {
             devices={devices}
             online={online}
             busyScene={busyScene}
+            outdoor={outdoor}
             onTrigger={(scene) => void onTrigger(scene, undefined)}
           />
         )}
@@ -676,6 +716,7 @@ export default function App() {
             view3d={view3d}
             env={env}
             envHistory={envHistory}
+            outdoor={outdoor}
             theme={theme}
             online={online}
             isAdmin={isAdmin}
@@ -710,6 +751,7 @@ export default function App() {
             onCommand={onCommand}
             onRetry={onRetry}
             onReconnect={onReconnect}
+            onSimulateSensor={onSimulateSensor}
             setQuery={setQuery}
             setTypeFilter={setTypeFilter}
           />
@@ -762,6 +804,7 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           notify={notify}
           onConfigChanged={loadAll}
+          onDemoSwitched={onDemoSwitched}
           onOpenAudit={() => { setSettingsOpen(false); setView("audit"); }}
         />
       )}

@@ -118,8 +118,11 @@ class SceneStrategy:
     def _devices(self, typ: str, room: str | None = None):
         return [d for d in self.devices.values() if d["type"] == typ and (room is None or d["roomId"] == room)]
 
-    def _cmd(self, device, cap, value) -> dict:
-        return {"deviceId": device["id"], "capability": cap, "value": value}
+    def _cmd(self, device, cap, value, delay: float | None = None) -> dict:
+        plan = {"deviceId": device["id"], "capability": cap, "value": value}
+        if delay:
+            plan["delay"] = delay
+        return plan
 
     def climate_decision(self, ctx: SceneContext) -> TempDecision | None:
         if self.scene_id not in ("home", "sleep"):
@@ -144,10 +147,13 @@ class HomeScene(SceneStrategy):
                                             self.config.get("climate"))
         plans = []
         for dev in self._devices("light"):
-            if dev["roomId"] in ("R1", "R2", "R3"):
+            if dev["roomId"] in ("R1", "R2", "R3", "R10"):
                 plans.append(self._cmd(dev, "power", True))
                 plans.append(self._cmd(dev, "brightness", 70 if dev["roomId"] != "R1" else 60))
+        # 回家只开启客厅空调（一层 R2 / 二层起居室 R10），避免无人房间全部开机。
         for dev in self._devices("ac"):
+            if dev["roomId"] not in ("R2", "R10"):
+                continue
             plans.append(self._cmd(dev, "power", True))
             if ctx.season == "mild":
                 # 过渡季不制热也不制冷，改用送风与自然通风。
@@ -156,13 +162,14 @@ class HomeScene(SceneStrategy):
             else:
                 plans.append(self._cmd(dev, "mode", "cool" if ctx.season == "summer" else "heat"))
                 plans.append(self._cmd(dev, "targetTemp", decision.target))
-        for dev in self._devices("curtain", "R2"):
-            plans.append(self._cmd(dev, "position", 100))
+        for dev in self._devices("curtain"):
+            if dev["roomId"] in ("R2", "R10"):
+                plans.append(self._cmd(dev, "position", 100))
         for dev in self._devices("ricecooker"):
             plans.append(self._cmd(dev, "power", True))
             plans.append(self._cmd(dev, "mode", "cook"))
         for dev in self._devices("waterheater"):
-            plans.append(self._cmd(dev, "power", True))
+            plans.append(self._cmd(dev, "power", True, delay=1))
             plans.append(self._cmd(dev, "targetTemp", 45))
         return plans
 
@@ -180,6 +187,10 @@ class AwayScene(SceneStrategy):
             plans.append(self._cmd(dev, "power", False))
         for dev in self._devices("curtain"):
             plans.append(self._cmd(dev, "position", 50))
+        for dev in self._devices("lock"):
+            plans.append(self._cmd(dev, "lockState", "locked"))
+        for dev in self._devices("waterheater"):
+            plans.append(self._cmd(dev, "power", False))
         for dev in self._devices("robot"):
             plans.append(self._cmd(dev, "power", True))
             plans.append(self._cmd(dev, "mode", "clean"))
@@ -197,7 +208,10 @@ class SleepScene(SceneStrategy):
             plans.append(self._cmd(dev, "power", False))
         for dev in self._devices("curtain"):
             plans.append(self._cmd(dev, "position", 0))
+        # 睡眠只开启主卧空调（一层 R5 / 二层 R11），不启动客厅与次卧。
         for dev in self._devices("ac"):
+            if dev["roomId"] not in ("R5", "R11"):
+                continue
             plans.append(self._cmd(dev, "power", True))
             if ctx.season == "mild":
                 plans.append(self._cmd(dev, "mode", "fan"))
@@ -238,8 +252,14 @@ class ConfiguredScene(SceneStrategy):
         self.item = item
 
     def plan(self, ctx):
-        return [{"deviceId": a["deviceId"], "capability": a["capability"],
-                 "value": a.get("value")} for a in self.item.get("actions", [])]
+        plans = []
+        for action in self.item.get("actions", []):
+            item = {"deviceId": action["deviceId"], "capability": action["capability"],
+                    "value": action.get("value")}
+            if action.get("delay"):
+                item["delay"] = float(action["delay"])
+            plans.append(item)
+        return plans
 
 
 STRATEGIES = {

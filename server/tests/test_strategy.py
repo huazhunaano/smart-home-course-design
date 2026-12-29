@@ -36,3 +36,13 @@ def test_winter_season_heats(repo, scene_cls):
 
 def test_mild_target_is_neutral():
     assert ClimatePolicy().target_temp("mild", 22, 22, 50).target == 24
+
+
+def test_home_and_sleep_limit_air_conditioners_to_expected_rooms(repo):
+    ctx = SceneContext(season="summer", indoor=30, outdoor=34, humidity=60)
+    home_acs = {p["deviceId"] for p in HomeScene(repo).evaluate(ctx)
+                if p["deviceId"].startswith("ac.") and p["capability"] == "power"}
+    assert home_acs == {"ac.living", "ac.f2.lounge"}
+    sleep_acs = {p["deviceId"] for p in SleepScene(repo).evaluate(ctx)
+                 if p["deviceId"].startswith("ac.") and p["capability"] == "power"}
+    assert sleep_acs == {"ac.master", "ac.f2.master"}

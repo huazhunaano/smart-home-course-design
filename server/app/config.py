@@ -38,6 +38,18 @@ DEFAULT_CONFIG: dict = {
         "night": {"presence": "any", "timeRange": ["21:00", "07:00"],
                   "seasons": list(SEASONS)},
     },
+    "automation": {
+        "enabled": True,
+        "autoLight": True,
+        "lightLuxThreshold": 80,
+        "lightHysteresis": 20,
+        "autoDehumidify": True,
+        "dehumidifyHumidity": 70.0,
+        "dehumidifyHysteresis": 5.0,
+        "autoOffUnoccupied": True,
+        "unoccupiedIdleSec": 300,
+        "manualOverrideSeconds": 1800,
+    },
     "customScenes": {},
     "logs": {"retentionDays": 7, "maxRows": 100000},
 }
@@ -141,7 +153,32 @@ def validate_patch(patch: dict) -> None:
                 if not isinstance(action, dict) or not action.get("deviceId") or not action.get("capability"):
                     raise DomainError("CONFIG_INVALID",
                                       f"自定义场景 {sid} 第 {idx} 条动作缺少 deviceId/capability", 400)
+                delay = action.get("delay")
+                if delay is not None and (isinstance(delay, bool)
+                                          or not isinstance(delay, (int, float))
+                                          or not (0 <= float(delay) <= 60)):
+                    raise DomainError("CONFIG_INVALID",
+                                      f"自定义场景 {sid} 第 {idx} 条动作 delay 需在 0–60 秒", 400)
             _validate_conditions(item.get("conditions") or {}, f"customScenes.{sid}.conditions")
+
+    if "automation" in patch:
+        auto = patch["automation"]
+        if not isinstance(auto, dict):
+            raise DomainError("CONFIG_INVALID", "automation 必须是对象", 400)
+        bool_keys = ("enabled", "autoLight", "autoDehumidify", "autoOffUnoccupied")
+        ranges = {
+            "lightLuxThreshold": (0, 2000), "lightHysteresis": (0, 500),
+            "dehumidifyHumidity": (0, 100), "dehumidifyHysteresis": (0, 50),
+            "unoccupiedIdleSec": (0, 86400), "manualOverrideSeconds": (0, 86400),
+        }
+        for key, value in auto.items():
+            if key in bool_keys:
+                if not isinstance(value, bool):
+                    raise DomainError("CONFIG_INVALID", f"automation.{key} 必须是布尔值", 400)
+                continue
+            if key not in ranges:
+                raise DomainError("CONFIG_INVALID", f"未知自动化配置：{key}", 400)
+            _number(value, f"automation.{key}", *ranges[key])
 
     if "logs" in patch:
         logs = patch["logs"]

@@ -190,6 +190,9 @@ class ControlService:
         failed = 0
         for i, plan in enumerate(plans, start=1):
             cmd = dict(plan)
+            delay = float(cmd.pop("delay", 0) or 0)
+            if delay > 0:
+                await asyncio.sleep(min(delay, 60))
             cmd.setdefault("requestId", uuid.uuid4().hex)
             cmd["source"] = f"scene:{scene_id}" if scene_id else "scene"
             res = await self.send(cmd)

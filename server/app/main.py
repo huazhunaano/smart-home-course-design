@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +26,7 @@ from .inventory import InventoryService
 from .repository import Repository
 from .strategy import (ClimatePolicy, SceneContext, build_strategy,
                        check_conditions)
-from . import auth, transfer
+from . import auth, nlp, transfer, weather
 
 DB_PATH = os.environ.get(
     "SMART_HOME_DB",
@@ -53,7 +54,7 @@ async def broadcast(payload: dict) -> None:
 
 
 control = ControlService(repo, drivers, broadcast=broadcast)
-climate_loop = ClimateLoop(repo, control)
+climate_loop = ClimateLoop(repo, control, weather_provider=weather.get_outdoor)
 
 
 def _auth_user(request: Request) -> dict | None:
@@ -131,6 +132,15 @@ class CommandIn(BaseModel):
     capability: str
     value: Any
     requestId: str | None = None
+
+
+class DemoSwitchIn(BaseModel):
+    mode: str
+
+
+class NlIn(BaseModel):
+    text: str
+    confirmed: bool = False
 
 
 class EnvIn(BaseModel):
@@ -252,6 +262,7 @@ class CsvImportIn(BaseModel):
 class ConfigIn(BaseModel):
     climate: dict | None = None
     sceneConditions: dict | None = None
+    automation: dict | None = None
     customScenes: dict | None = None
     logs: dict | None = None
 
@@ -638,8 +649,9 @@ async def trigger(request: Request, scene_id: str, room_id: str | None = None,
         if room_id is not None:
             raise DomainError("NO_ENV_SAMPLE", "该房间暂无环境采样", 404)
         env = {"roomId": None, "temperature": 26.0, "humidity": 55.0}
-    # 当前没有真实室外数据源：缺失时按室内值估算，并在响应中明确标记。
-    outdoor = env.get("outdoor")
+    # 优先使用 Open-Meteo 室外天气；不可用时按室内值估算并在响应中明确标记。
+    outdoor_info = weather.get_outdoor()
+    outdoor = outdoor_info.get("temperature") if outdoor_info.get("available") else env.get("outdoor")
     outdoor_estimated = outdoor is None
     outdoor_value = float(env["temperature"] if outdoor_estimated else outdoor)
     ctx = SceneContext(
@@ -803,6 +815,137 @@ async def climate_tick(season: str | None = None):
     return {"season": season or ClimatePolicy.season_of(), "decisions": decisions}
 
 
+# ---------- 室外天气 / E1 自动化 / 演示数据 / E3 自然语言 ----------
+@app.get("/api/weather/outdoor")
+def weather_outdoor(force: bool = False):
+    return weather.get_outdoor(force=force)
+
+
+@app.get("/api/automation/decisions")
+def automation_decisions(room_id: str | None = None, limit: int = 50):
+    return repo.automation_decisions(min(max(limit, 1), 500), room_id)
+
+
+@app.post("/api/automation/tick")
+async def automation_tick(request: Request, season: str | None = None):
+    require_admin(request)
+    if season is not None and season not in ("summer", "winter", "mild"):
+        raise DomainError("INVALID_SEASON", "season 只能取 summer/winter/mild", 400)
+    decisions = await climate_loop.tick(season=season)
+    auto = repo.automation_decisions(50)
+    _audit(request, "automation.tick", "automation", target_id="tick",
+           target_name="环境自适应策略", detail={"climate": len(decisions), "automation": len(auto)})
+    return {"season": season or ClimatePolicy.season_of(),
+            "decisions": decisions, "automation": auto}
+
+
+@app.post("/api/devices/{device_id}/sensor")
+async def sensor_simulate(request: Request, device_id: str, payload: dict = Body(...)):
+    require_admin(request)
+    device = repo.get_device(device_id)
+    if device is None:
+        raise DomainError("DEVICE_NOT_FOUND", "设备不存在", 404)
+    allowed = {
+        "presence": {"presence": bool, "idleSec": int},
+        "lux": {"lux": (int, float)},
+        "thsensor": {"temperature": (int, float), "humidity": (int, float)},
+    }.get(device["type"])
+    if not allowed:
+        raise DomainError("INVALID_SENSOR", "该设备不是可模拟的传感器", 400)
+    patch: dict = {}
+    for key, value in payload.items():
+        if key not in allowed:
+            raise DomainError("INVALID_SENSOR", f"不支持的传感器字段：{key}", 400)
+        expected = allowed[key]
+        if expected is bool:
+            if not isinstance(value, bool):
+                raise DomainError("INVALID_SENSOR", f"{key} 需要布尔值", 400)
+            patch[key] = value
+            if key == "presence":
+                patch.setdefault("idleSec", 0 if value else patch.get("idleSec", 0))
+        elif expected is int:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise DomainError("INVALID_SENSOR", f"{key} 需要非负整数", 400)
+            patch[key] = value
+        else:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise DomainError("INVALID_SENSOR", f"{key} 需要数字", 400)
+            if key == "humidity" and not (0 <= value <= 100):
+                raise DomainError("INVALID_SENSOR", "湿度需在 0–100", 400)
+            if key == "temperature" and not (-20 <= value <= 60):
+                raise DomainError("INVALID_SENSOR", "温度需在 -20–60", 400)
+            patch[key] = float(value) if key == "temperature" else round(float(value), 1)
+    if not patch:
+        raise DomainError("INVALID_SENSOR", "至少提供一个传感器字段", 400)
+    driver = drivers.get(device_id)
+    if driver is None:
+        raise DomainError("DRIVER_NOT_FOUND", "驱动不存在", 404)
+    state = {**driver.set_state_values(patch), "online": True}
+    persisted = repo.save_state(device_id, state, device["version"], "simulator:sensor")
+    version, updated_at = persisted
+    await broadcast({"type": "device.state", "data": {
+        "deviceId": device_id, "state": state, "version": version,
+        "updatedAt": updated_at, "ts": time.time()}})
+    _audit(request, "sensor.simulate", "device", target_id=device_id,
+           target_name=device["name"], room_id=device["roomId"], detail={"patch": patch})
+    return {**device, "state": state, "version": version, "updatedAt": updated_at}
+
+
+@app.post("/api/demo/switch")
+async def demo_switch(request: Request, body: DemoSwitchIn):
+    require_admin(request)
+    if body.mode not in ("full", "blank"):
+        raise DomainError("INVALID_DEMO_MODE", "mode 只能取 full 或 blank", 400)
+    counts = repo.reset_demo(body.mode)
+    _refresh_drivers()
+    await broadcast({"type": "demo.switched", "data": counts})
+    await broadcast({"type": "config.changed", "data": {"changed": ["demo"], "config": load_config(repo)}})
+    _audit(request, "demo.switch", "system", target_id=body.mode,
+           target_name="完整演示数据" if body.mode == "full" else "空白环境", detail=counts)
+    return {"ok": True, **counts}
+
+
+@app.post("/api/nl/parse")
+def nl_parse(request: Request, body: NlIn):
+    require_admin_or_member(request)
+    return nlp.parse_command(repo, body.text)
+
+
+@app.post("/api/nl/execute")
+async def nl_execute(request: Request, body: NlIn):
+    require_admin_or_member(request)
+    parsed = nlp.parse_command(repo, body.text)
+    if not parsed["ok"]:
+        return {**parsed, "executed": False, "results": []}
+    if parsed["needsConfirm"] and not body.confirmed:
+        return {**parsed, "executed": False, "results": [],
+                "reply": parsed["reply"] + "（尚未执行）"}
+    results = []
+    for cmd in parsed["commands"]:
+        result = await control.send({
+            "deviceId": cmd["deviceId"], "capability": cmd["capability"],
+            "value": cmd["value"], "source": "nl",
+        })
+        results.append({**result, "deviceName": cmd["deviceName"],
+                        "capability": cmd["capability"], "value": cmd["value"]})
+    failed = sum(1 for r in results if not r["ok"])
+    device_map = {d["id"]: d for d in repo.list_devices()}
+    _audit(request, "nl.execute", "nl", target_id=parsed["intent"].get("deviceType") or "nl",
+           target_name=body.text[:80],
+           detail={"text": body.text, "intent": parsed["intent"],
+                   "commands": parsed["commands"],
+                   "results": [{"deviceId": r["deviceId"],
+                                "deviceName": r.get("deviceName"),
+                                "capability": r.get("capability"), "value": r.get("value"),
+                                "ok": r.get("ok"), "error": r.get("error")}
+                               for r in results]},
+           result="ok" if failed == 0 else "error")
+    names = "、".join(dict.fromkeys(r.get("deviceName", r["deviceId"]) for r in results))
+    reply = f"已执行：{names}" if failed == 0 else f"部分执行失败（{failed} 项），已记录审计日志"
+    results_out = [{**r, "device": device_map.get(r["deviceId"])} for r in results]
+    return {**parsed, "executed": True, "results": results_out, "reply": reply}
+
+
 # ---------- 家具类型 ----------
 @app.get("/api/furniture-types")
 def furniture_types():
@@ -883,8 +1026,9 @@ async def furniture_delete(request: Request, fid: str):
 
 # ---------- 导入导出 ----------
 def _refresh_drivers() -> None:
+    for device_id in list(drivers.all().keys()):
+        drivers.unregister(device_id)
     for device in repo.list_devices():
-        drivers.unregister(device["id"])
         drivers.register(device)
 
 

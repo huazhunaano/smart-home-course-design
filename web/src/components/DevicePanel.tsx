@@ -13,6 +13,7 @@ type Props = {
   onCommand: (deviceId: string, capability: string, value: unknown, requestId?: string) => Promise<void>;
   onRetry?: () => void;
   onReconnect?: (deviceId: string) => void;
+  onSimulateSensor?: (deviceId: string, patch: Record<string, unknown>) => Promise<void>;
   canRetry?: boolean;
   onBindFurniture?: (id: string, deviceId: string | null) => void;
   onUpdateFurniture: (id: string, patch: { name: string; roomId: string }) => void;
@@ -98,6 +99,12 @@ function faultId(): string {
 function sourceText(source: string): string {
   if (source.startsWith("scene:")) return `场景 ${source.slice(6)}`;
   if (source === "system:offline") return "离线标记";
+  if (source === "system:climate") return "自动温控";
+  if (source === "auto:light") return "自动灯光";
+  if (source === "auto:humidity") return "自动除湿";
+  if (source === "auto:idle") return "无人关闭";
+  if (source === "nl") return "自然语言";
+  if (source === "simulator:sensor") return "传感器模拟";
   if (source === "register") return "注册";
   if (source === "seed") return "初始化";
   return "手动";
@@ -110,10 +117,12 @@ export function DevicePanel(props: Props) {
   const [fName, setFName] = useState("");
   const [fRoom, setFRoom] = useState("");
   const [decision, setDecision] = useState<ClimateDecision | null>(null);
+  const [simDraft, setSimDraft] = useState<Record<string, any>>({});
 
   useEffect(() => {
     setDraft({});
     setLogs([]);
+    setSimDraft({});
     if (!device) return;
     let cancelled = false;
     api.stateLogs(device.id, 20)
@@ -369,6 +378,58 @@ export function DevicePanel(props: Props) {
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {["presence", "lux", "thsensor"].includes(device.type) && props.onSimulateSensor && (
+        <div className="sensor-sim">
+          <h4>传感器模拟</h4>
+          <p className="hint">用于演示环境自适应：低照度开灯、高湿除湿、无人自动关闭与手动接管。</p>
+          {device.type === "presence" && (
+            <>
+              <div className="row">
+                <button className="btn small" onClick={() => void props.onSimulateSensor?.(device.id, { presence: true, idleSec: 0 })}>
+                  模拟有人
+                </button>
+                <button className="btn small ghost" onClick={() => void props.onSimulateSensor?.(device.id, { presence: false, idleSec: 0 })}>
+                  模拟无人
+                </button>
+                <button className="btn small ghost" onClick={() => void props.onSimulateSensor?.(device.id, { presence: false, idleSec: 600 })}>
+                  无人 10 分钟
+                </button>
+              </div>
+              <div className="row">
+                <span className="hint">当前：{device.state.presence ? "有人" : "无人"} · 无人时长 {device.state.idleSec ?? 0}s</span>
+              </div>
+            </>
+          )}
+          {device.type === "lux" && (
+            <div className="row">
+              <input type="range" min={0} max={1000} step={10}
+                value={simDraft.lux ?? Number(device.state.lux ?? 300)}
+                onChange={(e) => setSimDraft({ ...simDraft, lux: Number(e.target.value) })} />
+              <b>{simDraft.lux ?? device.state.lux ?? 300} lx</b>
+              <button className="btn small" onClick={() => void props.onSimulateSensor?.(device.id, {
+                lux: Number(simDraft.lux ?? device.state.lux ?? 300),
+              })}>应用</button>
+            </div>
+          )}
+          {device.type === "thsensor" && (
+            <>
+              <div className="row">
+                <span className="hint">温度</span>
+                <input type="number" step={0.5} value={simDraft.temperature ?? device.state.temperature ?? 26}
+                  onChange={(e) => setSimDraft({ ...simDraft, temperature: Number(e.target.value) })} />
+                <span className="hint">湿度</span>
+                <input type="number" step={1} min={0} max={100} value={simDraft.humidity ?? device.state.humidity ?? 55}
+                  onChange={(e) => setSimDraft({ ...simDraft, humidity: Number(e.target.value) })} />
+                <button className="btn small" onClick={() => void props.onSimulateSensor?.(device.id, {
+                  temperature: Number(simDraft.temperature ?? device.state.temperature ?? 26),
+                  humidity: Number(simDraft.humidity ?? device.state.humidity ?? 55),
+                })}>应用</button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

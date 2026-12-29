@@ -19,7 +19,7 @@ export type User = {
 };
 
 export type SceneAction = {
-  deviceId: string; capability: string; value: unknown;
+  deviceId: string; capability: string; value: unknown; delay?: number;
 };
 
 export type CustomScene = {
@@ -141,11 +141,70 @@ export type SceneRun = {
   };
 };
 
+export type AutomationConfig = {
+  enabled: boolean;
+  autoLight: boolean;
+  lightLuxThreshold: number;
+  lightHysteresis: number;
+  autoDehumidify: boolean;
+  dehumidifyHumidity: number;
+  dehumidifyHysteresis: number;
+  autoOffUnoccupied: boolean;
+  unoccupiedIdleSec: number;
+  manualOverrideSeconds: number;
+};
+
 export type AppConfig = {
   climate: Record<string, number>;
   sceneConditions: Record<string, any>;
+  automation: AutomationConfig;
   customScenes: Record<string, any>;
   logs: Record<string, number>;
+};
+
+export type OutdoorWeather = {
+  available: boolean;
+  city: string;
+  latitude?: number;
+  longitude?: number;
+  temperature: number | null;
+  humidity: number | null;
+  source: string;
+  fetchedAt: string | null;
+  stale: boolean;
+  error?: string | null;
+};
+
+export type AutomationDecision = {
+  id?: number;
+  ts: string;
+  deviceId: string;
+  roomId: string;
+  rule: string;
+  action: string;
+  reason: string;
+};
+
+export type NlCommand = {
+  deviceId: string; deviceName: string; roomId: string;
+  type: string; capability: string; value: unknown;
+};
+
+export type NlParseResult = {
+  ok: boolean;
+  reply: string;
+  needsConfirm: boolean;
+  parser?: string;
+  intent: any;
+  commands: NlCommand[];
+  executed?: boolean;
+  results?: (Result & { deviceName?: string; capability?: string; value?: unknown })[];
+};
+
+export type DemoCounts = {
+  ok?: boolean;
+  mode?: "full" | "blank";
+  rooms: number; devices: number; furniture: number; openings: number;
 };
 
 export type ConfigAuditEntry = {

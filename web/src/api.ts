@@ -1,9 +1,11 @@
 import type {
   AppConfig,
   AuditLogEntry,
+  AutomationDecision,
   ClimateDecision,
   ConfigAuditEntry,
   CustomScene,
+  DemoCounts,
   Device,
   DeviceType,
   EnvSample,
@@ -11,7 +13,9 @@ import type {
   Furniture,
   FurnitureType,
   ImportCounts,
+  NlParseResult,
   Opening,
+  OutdoorWeather,
   Result,
   Room,
   Scene,
@@ -148,6 +152,26 @@ export const api = {
     return res.text();
   },
 
+  weatherOutdoor: (force = false) =>
+    req<OutdoorWeather>(`/api/weather/outdoor${force ? "?force=true" : ""}`),
+  automationDecisions: (limit = 20) =>
+    req<AutomationDecision[]>(`/api/automation/decisions?limit=${limit}`),
+  automationTick: (season?: string) =>
+    req<{ season: string; decisions: ClimateDecision[]; automation: AutomationDecision[] }>(
+      `/api/automation/tick${season ? `?season=${encodeURIComponent(season)}` : ""}`,
+      { method: "POST" }),
+  simulateSensor: (deviceId: string, patch: Record<string, unknown>) =>
+    req<Device>(`/api/devices/${encodeURIComponent(deviceId)}/sensor`, {
+      method: "POST", body: JSON.stringify(patch),
+    }),
+  switchDemo: (mode: "full" | "blank") =>
+    req<DemoCounts>("/api/demo/switch", { method: "POST", body: JSON.stringify({ mode }) }),
+  nlParse: (text: string) =>
+    req<NlParseResult>("/api/nl/parse", { method: "POST", body: JSON.stringify({ text }) }),
+  nlExecute: (text: string, confirmed = false) =>
+    req<NlParseResult>("/api/nl/execute", {
+      method: "POST", body: JSON.stringify({ text, confirmed }),
+    }),
   config: () => req<{ config: AppConfig }>("/api/config"),
   updateConfig: (patch: Partial<AppConfig>) =>
     req<{ changed: string[]; config: AppConfig }>("/api/config", {

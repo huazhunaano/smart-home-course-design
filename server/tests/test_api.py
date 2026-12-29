@@ -5,7 +5,7 @@ def test_health(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["devices"] == 64 and body["rooms"] == 16
+    assert body["devices"] == 65 and body["rooms"] == 16
 
 
 def test_rooms_and_devices(client):
@@ -423,6 +423,8 @@ def test_scene_time_gate_for_night(client):
 
 
 def test_climate_tick_and_hysteresis(client):
+    # 前面的接口测试可能手动操作过 ac.living，这里关闭手动接管窗口以便验证温控闭环
+    client.put("/api/config", json={"automation": {"manualOverrideSeconds": 0}})
     client.post("/api/env", json={"roomId": "R2", "temperature": 30, "humidity": 60})
     first = client.post("/api/climate/tick", params={"season": "winter"}).json()
     living = next(d for d in first["decisions"] if d["deviceId"] == "ac.living")
@@ -480,7 +482,7 @@ def test_csv_export_import(client):
 
     devices = client.get("/api/export/devices.csv").text
     imported_devices = client.post("/api/import/csv", json={"kind": "devices", "content": devices})
-    assert imported_devices.status_code == 200 and imported_devices.json()["devices"] == 64
+    assert imported_devices.status_code == 200 and imported_devices.json()["devices"] == 65
 
     broken = client.post("/api/import/csv",
                          json={"kind": "furniture", "content": "id,roomId\nf1,R2\n"})
@@ -705,3 +707,144 @@ def test_demo_member_seeded_for_existing_database(tmp_path):
     member = reopened.get_user("user")
     assert member is not None and member["role"] == "user"
     assert reopened.get_user("root")["role"] == "admin"
+
+
+def test_weather_outdoor_and_scene_context(client, monkeypatch):
+    from app import weather
+
+    offline = client.get("/api/weather/outdoor", params={"force": "true"}).json()
+    assert offline["available"] is False and offline["source"] == "Open-Meteo"
+
+    monkeypatch.delenv("SMART_HOME_WEATHER_OFFLINE", raising=False)
+    monkeypatch.setattr(weather, "_request_open_meteo", lambda lat, lon: (12.3, 67.0))
+    weather.clear_cache()
+    live = client.get("/api/weather/outdoor", params={"force": "true"}).json()
+    assert live["available"] is True and live["temperature"] == 12.3 and live["humidity"] == 67
+    assert live["city"] == "上海" and live["source"] == "Open-Meteo"
+
+    run = client.post("/api/scenes/home/trigger",
+                      params={"season": "winter", "presence": "nobody"}).json()
+    assert run["decision"]["outdoor"] == 12.3
+    assert run["decision"]["outdoorEstimated"] is False
+
+
+def test_scene_delay_and_away_scene_completion(client):
+    client.post("/api/devices/lock.entry/commands",
+                json={"capability": "lockState", "value": "unlocked"})
+    client.post("/api/devices/waterheater.bath/commands",
+                json={"capability": "power", "value": True})
+    away = client.post("/api/scenes/away/trigger", params={"presence": "nobody"})
+    assert away.status_code == 200
+    assert client.get("/api/devices/lock.entry").json()["state"]["lockState"] == "locked"
+    assert client.get("/api/devices/waterheater.bath").json()["state"]["power"] is False
+
+    bad = {"name": "延时过长", "actions": [
+        {"deviceId": "light.entry", "capability": "power", "value": True, "delay": 99}]}
+    assert client.put("/api/custom-scenes/delay_bad", json=bad).status_code == 400
+
+    body = {"name": "延时开灯", "actions": [
+        {"deviceId": "light.entry", "capability": "power", "value": True, "delay": 0.2}]}
+    assert client.put("/api/custom-scenes/delay_demo", json=body).status_code == 200
+    import time as _time
+    started = _time.perf_counter()
+    run = client.post("/api/scenes/delay_demo/trigger")
+    elapsed = _time.perf_counter() - started
+    assert run.status_code == 200 and run.json()["total"] == 1
+    assert elapsed >= 0.18
+    assert client.get("/api/devices/light.entry").json()["state"]["power"] is True
+    assert client.delete("/api/custom-scenes/delay_demo").status_code == 200
+
+
+def test_nl_parse_execute_and_confirm(client):
+    parsed = client.post("/api/nl/parse", json={"text": "把客厅空调调到 26 度"}).json()
+    assert parsed["ok"] is True and parsed["needsConfirm"] is False
+    caps = {(c["deviceId"], c["capability"], c["value"]) for c in parsed["commands"]}
+    assert ("ac.living", "targetTemp", 26) in caps and ("ac.living", "power", True) in caps
+
+    bad = client.post("/api/nl/execute", json={"text": "把客厅空调调到 99 度"}).json()
+    assert bad["ok"] is False and bad["executed"] is False
+
+    lamp = client.post("/api/nl/execute", json={"text": "打开客厅灯"}).json()
+    assert lamp["ok"] is True and lamp["executed"] is True
+    assert client.get("/api/devices/light.living").json()["state"]["power"] is True
+
+    # 危险操作（解锁门锁）必须二次确认
+    client.post("/api/devices/lock.entry/commands",
+                json={"capability": "lockState", "value": "locked"})
+    preview = client.post("/api/nl/execute", json={"text": "解锁玄关门锁"}).json()
+    assert preview["ok"] is True and preview["needsConfirm"] is True and preview["executed"] is False
+    assert client.get("/api/devices/lock.entry").json()["state"]["lockState"] == "locked"
+    confirmed = client.post("/api/nl/execute", json={"text": "解锁玄关门锁", "confirmed": True}).json()
+    assert confirmed["executed"] is True
+    assert client.get("/api/devices/lock.entry").json()["state"]["lockState"] == "unlocked"
+
+    logs = client.get("/api/audit/logs", params={"action": "nl.execute", "limit": 20}).json()
+    assert logs["items"] and any("解锁玄关门锁" in (i["detail"].get("text") or "")
+                                 for i in logs["items"])
+
+
+def test_e1_automation_rules_and_manual_override(client):
+    assert client.post("/api/demo/switch", json={"mode": "full"}).status_code == 200
+    client.put("/api/config", json={"automation": {
+        "enabled": True, "autoLight": True, "autoDehumidify": True,
+        "autoOffUnoccupied": True, "lightLuxThreshold": 80, "lightHysteresis": 20,
+        "dehumidifyHumidity": 70, "dehumidifyHysteresis": 5,
+        "unoccupiedIdleSec": 300, "manualOverrideSeconds": 0,
+    }})
+    client.post("/api/devices/light.living/commands", json={"capability": "power", "value": False})
+    client.post("/api/devices/ac.living/commands", json={"capability": "power", "value": False})
+    client.post("/api/devices/presence.living/sensor", json={"presence": True, "idleSec": 0})
+    client.post("/api/devices/lux.living/sensor", json={"lux": 20})
+    client.post("/api/env", json={"roomId": "R2", "temperature": 26, "humidity": 75})
+
+    tick = client.post("/api/automation/tick", params={"season": "mild"})
+    assert tick.status_code == 200
+    living_light = client.get("/api/devices/light.living").json()["state"]
+    living_ac = client.get("/api/devices/ac.living").json()["state"]
+    assert living_light["power"] is True and living_light["brightness"] == 70
+    assert living_ac["power"] is True and living_ac["mode"] == "dry"
+    rules = {d["rule"] for d in client.get("/api/automation/decisions").json()}
+    assert {"light", "humidity"} <= rules
+
+    # 低湿回差后停止除湿
+    client.post("/api/env", json={"roomId": "R2", "temperature": 26, "humidity": 60})
+    client.post("/api/automation/tick", params={"season": "mild"})
+    assert client.get("/api/devices/ac.living").json()["state"]["power"] is False
+
+    # 无人超时自动关闭灯光
+    client.post("/api/devices/presence.living/sensor", json={"presence": False, "idleSec": 400})
+    client.post("/api/automation/tick", params={"season": "mild"})
+    assert client.get("/api/devices/light.living").json()["state"]["power"] is False
+    auto_logs = client.get("/api/automation/decisions").json()
+    assert any(d["rule"] == "unoccupied" and d["deviceId"] == "light.living" for d in auto_logs)
+
+    # 手动接管：近期手动命令后自动策略让位，窗口关闭后恢复
+    client.post("/api/devices/presence.living/sensor", json={"presence": True, "idleSec": 0})
+    client.put("/api/config", json={"automation": {"manualOverrideSeconds": 1800}})
+    client.post("/api/devices/ac.living/commands", json={"capability": "power", "value": False})
+    client.post("/api/env", json={"roomId": "R2", "temperature": 30, "humidity": 50})
+    client.post("/api/automation/tick", params={"season": "summer"})
+    assert client.get("/api/devices/ac.living").json()["state"]["power"] is False
+    client.put("/api/config", json={"automation": {"manualOverrideSeconds": 0}})
+    client.post("/api/automation/tick", params={"season": "summer"})
+    assert client.get("/api/devices/ac.living").json()["state"]["power"] is True
+    assert client.put("/api/config", json={"automation": {"unknown": 1}}).status_code == 400
+
+
+def test_demo_switch_blank_and_full(client):
+    blank = client.post("/api/demo/switch", json={"mode": "blank"})
+    assert blank.status_code == 200 and blank.json()["rooms"] == 0
+    assert client.get("/api/rooms").json() == []
+    assert client.get("/api/devices").json() == []
+    empty_scene = client.post("/api/scenes/home/trigger").json()
+    assert empty_scene["total"] == 0
+
+    full = client.post("/api/demo/switch", json={"mode": "full"})
+    assert full.status_code == 200
+    body = full.json()
+    assert body["rooms"] == 16 and body["devices"] == 65
+    assert body["furniture"] == 20 and body["openings"] >= 32
+    floors = {f["id"]: f for f in client.get("/api/floors").json()}
+    assert floors["F1"]["roomCount"] == 9 and floors["F2"]["roomCount"] == 7
+    logs = client.get("/api/audit/logs", params={"action": "demo.switch"}).json()
+    assert len(logs["items"]) >= 2

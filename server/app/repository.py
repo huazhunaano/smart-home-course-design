@@ -82,6 +82,11 @@ CREATE TABLE IF NOT EXISTS climate_decisions (
   action TEXT NOT NULL, reason TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_climate_device_ts ON climate_decisions(device_id, ts);
+CREATE TABLE IF NOT EXISTS automation_decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, device_id TEXT NOT NULL,
+  room_id TEXT NOT NULL, rule TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_automation_ts ON automation_decisions(id DESC);
 CREATE TABLE IF NOT EXISTS maintenance_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
   action TEXT NOT NULL, detail TEXT NOT NULL
@@ -1095,6 +1100,83 @@ class Repository:
                  "roomId": r["room_id"], "currentTemp": r["current_temp"],
                  "targetTemp": r["target_temp"], "action": r["action"],
                  "reason": r["reason"]} for r in rows]
+
+    def last_state_source(self, device_id: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT source FROM state_logs WHERE device_id = ? ORDER BY id DESC LIMIT 1",
+                (device_id,)).fetchone()
+        return row["source"] if row else None
+
+    def manual_override_devices(self, window_seconds: int) -> set[str]:
+        """返回窗口期内最近一次来源为手动操作的设备集合（自动策略暂时让位）。"""
+        if window_seconds <= 0:
+            return set()
+        cutoff = (datetime.now(timezone.utc).astimezone()
+                  - timedelta(seconds=window_seconds)).isoformat(timespec="seconds")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT s.device_id FROM state_logs s JOIN ("
+                "  SELECT device_id, MAX(id) AS mid FROM state_logs GROUP BY device_id"
+                ") m ON s.id = m.mid WHERE s.source = 'manual' AND s.ts >= ?",
+                (cutoff,)).fetchall()
+        return {r["device_id"] for r in rows}
+
+    def add_automation_decision(self, item: dict) -> None:
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO automation_decisions(ts,device_id,room_id,rule,action,reason) "
+                "VALUES (?,?,?,?,?,?)",
+                (item["ts"], item["deviceId"], item["roomId"], item["rule"],
+                 item["action"], item["reason"]))
+
+    def automation_decisions(self, limit: int = 50,
+                             room_id: str | None = None) -> list[dict]:
+        sql = "SELECT * FROM automation_decisions"
+        args: list = []
+        if room_id:
+            sql += " WHERE room_id = ?"
+            args.append(room_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [{"id": r["id"], "ts": r["ts"], "deviceId": r["device_id"],
+                 "roomId": r["room_id"], "rule": r["rule"],
+                 "action": r["action"], "reason": r["reason"]} for r in rows]
+
+    def reset_demo(self, mode: str) -> dict:
+        """切换演示数据：full 重置为完整种子（一层+二层）；blank 清空为空白一层。"""
+        if mode not in ("full", "blank"):
+            raise ValueError(mode)
+        with self.transaction() as c:
+            for table in ("rooms", "devices", "device_states", "state_logs", "env_samples",
+                          "furniture", "openings", "floors", "climate_decisions",
+                          "automation_decisions", "scenes"):
+                c.execute(f"DELETE FROM {table}")
+            c.execute("DELETE FROM app_config WHERE key = 'customScenes'")
+            if mode == "full":
+                c.execute("DELETE FROM furniture_types")
+        if mode == "full":
+            self._seed_floors()
+            self._seed()
+            self._seed_floor_two()
+            self._seed_openings()
+            self._backfill_env()
+        else:
+            with self.transaction() as c:
+                c.execute("INSERT INTO floors(id,name,sort,elevation) VALUES (?,?,?,?)",
+                          ("F1", "一层", 1, 0.0))
+                for sid, sname, enabled in catalog.SCENES:
+                    c.execute("INSERT INTO scenes VALUES (?,?,?)", (sid, sname, enabled))
+        with self._lock:
+            return {
+                "mode": mode,
+                "rooms": self._conn.execute("SELECT COUNT(*) AS n FROM rooms").fetchone()["n"],
+                "devices": self._conn.execute("SELECT COUNT(*) AS n FROM devices").fetchone()["n"],
+                "furniture": self._conn.execute("SELECT COUNT(*) AS n FROM furniture").fetchone()["n"],
+                "openings": self._conn.execute("SELECT COUNT(*) AS n FROM openings").fetchone()["n"],
+            }
 
     def add_maintenance_log(self, action: str, detail: dict) -> None:
         with self.transaction() as c:

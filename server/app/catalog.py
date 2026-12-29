@@ -118,6 +118,7 @@ DEVICES = [
     ("curtain.living", "R2", "客厅窗帘", "curtain"),
     ("thsensor.living", "R2", "客厅温湿度", "thsensor"),
     ("presence.living", "R2", "客厅人体", "presence"),
+    ("lux.living", "R2", "客厅光照", "lux"),
     ("tv.living", "R2", "客厅电视", "tv"),
     ("purifier.living", "R2", "空气净化器", "purifier"),
     ("robot.living", "R2", "扫地机器人", "robot"),

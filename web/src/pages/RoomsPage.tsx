@@ -1,6 +1,6 @@
 import { Suspense, lazy, useMemo, useState } from "react";
 import type {
-  Device, DeviceType, EnvSample, Floor, Furniture, FurnitureType, Opening, Room,
+  Device, DeviceType, EnvSample, Floor, Furniture, FurnitureType, Opening, OutdoorWeather, Room,
 } from "../types";
 import { DevicePanel } from "../components/DevicePanel";
 import { EnvChart } from "../components/EnvChart";
@@ -24,6 +24,7 @@ type Props = {
   view3d: boolean;
   env: { temperature: number; humidity: number } | null;
   envHistory: EnvSample[];
+  outdoor: OutdoorWeather | null;
   theme: string;
   online: boolean;
   isAdmin: boolean;
@@ -58,6 +59,7 @@ type Props = {
   onCommand: (deviceId: string, capability: string, value: unknown, requestId?: string) => Promise<void>;
   onRetry: () => void;
   onReconnect: (deviceId: string) => void;
+  onSimulateSensor: (deviceId: string, patch: Record<string, unknown>) => Promise<void>;
   setQuery: (value: string) => void;
   setTypeFilter: (value: string) => void;
 };
@@ -66,7 +68,7 @@ export function RoomsPage(props: Props) {
   const {
     allRooms, devices, furniture, types, deviceTypes, openings, floors,
     selectedFloor, selectedRoom, selectedDevice, selectedFurniture, view3d,
-    env, envHistory, theme, online, isAdmin,
+    env, envHistory, outdoor, theme, online, isAdmin,
     pending, error, canRetry, query, typeFilter, searching, matchedIds,
   } = props;
   const [addOpen, setAddOpen] = useState(false);
@@ -207,8 +209,13 @@ export function RoomsPage(props: Props) {
               </p>
             </div>
             <div className="room-hero-env">
-              <div><span>温度</span><b>{env ? env.temperature.toFixed(1) : "--"}<small>℃</small></b></div>
-              <div><span>湿度</span><b>{env ? env.humidity.toFixed(0) : "--"}<small>%</small></b></div>
+              <div><span>室内温度</span><b>{env ? env.temperature.toFixed(1) : "--"}<small>℃</small></b></div>
+              <div><span>室内湿度</span><b>{env ? env.humidity.toFixed(0) : "--"}<small>%</small></b></div>
+              <div className="outdoor-env" title={outdoor ? `来源：${outdoor.source}${outdoor.stale ? "（缓存）" : ""}` : undefined}>
+                <span>室外 · {outdoor?.city ?? "天气"}</span>
+                <b>{outdoor?.available && outdoor.temperature != null ? outdoor.temperature.toFixed(1) : "--"}<small>℃</small></b>
+                <em>{outdoor?.available ? `湿度 ${outdoor.humidity ?? "--"}%${outdoor.stale ? " · 缓存" : ""}` : "暂无天气数据"}</em>
+              </div>
             </div>
             <div className="room-hero-actions">
               <button className="btn small" onClick={() => setAddOpen(true)}>+ 添加</button>
@@ -227,7 +234,12 @@ export function RoomsPage(props: Props) {
           </section>
 
           <div className="plan-area">
-            {view3d ? (
+            {floorRooms.length === 0 ? (
+              <div className="empty-state plan-empty">
+                <b>当前楼层暂无房间</b>
+                <span>管理员可在“空间管理”添加房间，或在“运行配置 → 演示数据”切回完整演示数据。</span>
+              </div>
+            ) : view3d ? (
               <Suspense fallback={<div className="scene3d scene3d-loading">正在载入 3D 沙盘…</div>}>
                 <Scene3D
                   key={theme}
@@ -341,6 +353,7 @@ export function RoomsPage(props: Props) {
               onCommand={props.onCommand}
               onRetry={props.onRetry}
               onReconnect={props.onReconnect}
+              onSimulateSensor={props.onSimulateSensor}
               canRetry={canRetry}
               onBindFurniture={props.onBindFurniture}
               onUpdateFurniture={props.onUpdateFurniture}
