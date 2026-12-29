@@ -94,14 +94,15 @@ function actionText(action: SceneAction, devices: Device[], _types: DeviceType[]
   const device = devices.find((d) => d.id === action.deviceId);
   const capLabel = CAP_LABELS[action.capability] ?? action.capability;
   const value = action.value;
-  if (action.capability === "power") return `${device?.name ?? action.deviceId}：${value ? "开启" : "关闭"}`;
-  if (action.capability === "lockState") return `${device?.name ?? action.deviceId}：${value === "locked" ? "上锁" : "解锁"}`;
+  const delayNote = action.delay ? `（延时 ${action.delay}s）` : "";
+  if (action.capability === "power") return `${device?.name ?? action.deviceId}：${value ? "开启" : "关闭"}${delayNote}`;
+  if (action.capability === "lockState") return `${device?.name ?? action.deviceId}：${value === "locked" ? "上锁" : "解锁"}${delayNote}`;
   if (action.capability === "mode" || action.capability === "fanSpeed") {
     const opt = OPTIONS[`${device?.type}.${action.capability}`]?.find(([v]) => v === value);
-    return `${device?.name ?? action.deviceId}：${capLabel} ${opt?.[1] ?? value}`;
+    return `${device?.name ?? action.deviceId}：${capLabel} ${opt?.[1] ?? value}${delayNote}`;
   }
   const range = RANGES[action.capability];
-  return `${device?.name ?? action.deviceId}：${capLabel} ${String(value)}${range?.[2] ?? ""}`;
+  return `${device?.name ?? action.deviceId}：${capLabel} ${String(value)}${range?.[2] ?? ""}${delayNote}`;
 }
 
 export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onSaved, notify }: Props) {
@@ -132,6 +133,13 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
     return out;
   });
   const [busy, setBusy] = useState(false);
+  const [delays, setDelays] = useState<Record<string, number>>(() => {
+    const out: Record<string, number> = {};
+    for (const action of editing?.scene.actions ?? []) {
+      if (action.delay && !out[action.deviceId]) out[action.deviceId] = action.delay;
+    }
+    return out;
+  });
 
   const roomDevices = useMemo(
     () => devices.filter((d) => roomIds.includes(d.roomId)
@@ -167,13 +175,20 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
       if (!device) continue;
       const caps = CAPS_BY_TYPE[device.type] ?? ["power"];
       const cfg = configs[id] ?? defaultConfig(device);
+      let delayApplied = false;
       for (const cap of caps) {
         if (cfg[cap] === undefined) continue;
-        out.push({ deviceId: id, capability: cap, value: cfg[cap] });
+        const action: SceneAction = { deviceId: id, capability: cap, value: cfg[cap] };
+        const delay = Number(delays[id] || 0);
+        if (!delayApplied && delay > 0) {
+          action.delay = Math.min(60, Math.max(0, delay));
+          delayApplied = true;
+        }
+        out.push(action);
       }
     }
     return out;
-  }, [picked, configs, devices]);
+  }, [picked, configs, delays, devices]);
 
   const canNext = step === 1 ? name.trim().length > 0
     : step === 2 ? roomIds.length > 0
@@ -319,6 +334,15 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
                       </button>
                     </div>
                     <div className="wizard-config-grid">
+                      <div className="wizard-field wizard-delay">
+                        <label>延时执行（秒，0–60）</label>
+                        <input type="number" min={0} max={60} step={1}
+                          value={delays[id] ?? 0}
+                          onChange={(e) => setDelays({
+                            ...delays,
+                            [id]: Math.min(60, Math.max(0, Number(e.target.value) || 0)),
+                          })} />
+                      </div>
                       {caps.map((cap) => {
                         const range = RANGES[cap];
                         const options = OPTIONS[`${device.type}.${cap}`];

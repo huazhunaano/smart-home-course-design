@@ -611,6 +611,40 @@ label { font-size: 14px; }
 .toast.bad { background: var(--danger); color: #fff; }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
+/* ---------- E1 天气 / 自动化 / 传感器模拟 ---------- */
+.outdoor-inline { color: var(--accent-strong); font-weight: 600; }
+.room-hero-env { flex-wrap: wrap; }
+.outdoor-env { padding-left: 16px; border-left: 1px dashed var(--line-strong); }
+.outdoor-env em { display: block; font-style: normal; font-size: 12px; color: var(--sub); }
+.sensor-sim { margin-top: 14px; padding: 12px 14px; border-radius: 14px; border: 1px dashed var(--line-strong); background: var(--surface); }
+.sensor-sim h4 { margin: 0 0 4px; font-size: 14px; }
+.sensor-sim .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.sensor-sim input[type="number"] { width: 84px; min-height: 34px; }
+.sensor-sim input[type="range"] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+.settings-modal { width: min(860px, 100%); }
+.settings-checks { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 10px 0 12px; }
+.check-field { display: inline-flex !important; flex-direction: row !important; align-items: center; gap: 7px; font-size: 14px; color: var(--ink); }
+.check-field input { min-height: 0; width: 17px; height: 17px; accent-color: var(--accent); }
+.settings-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.demo-switch { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.plan-empty { width: 100%; border: none; background: transparent; min-height: 320px; justify-content: center; }
+
+/* ---------- E3 自然语言控制 ---------- */
+.nl-panel { padding: 18px 20px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--card); box-shadow: var(--shadow-sm); }
+.nl-row { display: flex; gap: 10px; }
+.nl-row input { flex: 1 1 auto; min-width: 0; min-height: 44px; font-size: 15px; }
+.nl-examples { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.nl-example { border: 1px solid var(--line); background: var(--surface); padding: 5px 11px; border-radius: 999px; font-size: 12.5px; color: var(--sub); }
+.nl-example:hover { border-color: var(--accent); color: var(--accent-strong); }
+.nl-result { margin-top: 12px; padding: 12px 14px; border-radius: 13px; background: var(--ok-soft); border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.nl-result.bad { background: color-mix(in srgb, var(--danger) 10%, var(--card)); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.nl-reply { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.nl-reply b { font-size: 14.5px; }
+.nl-reply span { font-size: 12px; color: var(--sub); }
+.nl-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 13.5px; color: var(--danger); }
+.nl-commands { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.nl-commands span { padding: 3px 9px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 12.5px; color: var(--sub); }
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 1180px) {
   .rooms-layout { grid-template-columns: minmax(0, 1fr); }

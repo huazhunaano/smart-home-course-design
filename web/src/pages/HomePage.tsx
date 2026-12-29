@@ -1,4 +1,4 @@
-import type { Device, Scene, User } from "../types";
+import type { Device, OutdoorWeather, Scene, User } from "../types";
 import { SceneIcon } from "../components/icons";
 
 type Props = {
@@ -7,6 +7,7 @@ type Props = {
   devices: Device[];
   online: boolean;
   busyScene: string | null;
+  outdoor: OutdoorWeather | null;
   onTrigger: (scene: Scene) => void;
 };
 
@@ -26,7 +27,7 @@ function greetingLine(): string {
   return "晚上好，辛苦了";
 }
 
-export function HomePage({ scenes, devices, online, busyScene, onTrigger }: Props) {
+export function HomePage({ scenes, devices, online, busyScene, outdoor, onTrigger }: Props) {
   const builtIn = scenes.filter((s) => !s.custom);
   const custom = scenes.filter((s) => s.custom);
   const onCount = devices.filter((d) => d.state?.power === true).length;
@@ -44,6 +45,14 @@ export function HomePage({ scenes, devices, online, busyScene, onTrigger }: Prop
           <span>{devices.length} 台设备</span>
           <i />
           <span>{onCount} 台开启</span>
+          {outdoor?.available && outdoor.temperature != null && (
+            <>
+              <i />
+              <span className="outdoor-inline" title={`来源：${outdoor.source}${outdoor.stale ? "（缓存）" : ""}`}>
+                室外 {outdoor.city} {outdoor.temperature.toFixed(1)}℃ / 湿度 {outdoor.humidity ?? "--"}%
+              </span>
+            </>
+          )}
         </div>
       </section>
 

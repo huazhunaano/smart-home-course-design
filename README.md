@@ -18,7 +18,9 @@
 .
 ├─ docs/                   # 课程交付文档与配图
 │  ├─ 01-选题报告与分工表.docx … 08-用户手册.docx
-│  └─ figures/             # 架构图、用例图、类图、状态图、时序图、线框图、3D 截图
+│  ├─ 09-代码互评与评审记录.docx
+│  ├─ figures/             # 架构图、用例图、类图、状态图、时序图、线框图、3D 截图
+│  └─ screenshots/         # 第15周界面重构与检查点三验收截图
 ├─ web/                    # 前端（React 19 + TypeScript + Vite + 自研 SVG）
 ├─ server/                 # 后端（FastAPI + SQLite + WebSocket）
 │  ├─ app/                 # 展示/策略/控制/设备/数据五层实现
@@ -62,12 +64,12 @@
 - 前端：React 19 + TypeScript + Vite，自研 SVG 2D 平面图 + Three.js 全屋 3D 沙盘（按需加载，无 WebGL 时回退 2D）
 - 后端：Python 3.14 + FastAPI + Uvicorn，原生 WebSocket 推送
 - 数据：SQLite（WAL 模式）+ Repository 接口，零安装、事务完整
-- 设备：统一驱动接口 + 内置模拟器（19 类、40 台），后续可替换为真实驱动
+- 设备：统一驱动接口 + 内置模拟器（19 类、65 台；一层 41 台 + 二层 24 台），后续可替换为真实驱动
 - 部署：本机双进程启动脚本，不使用 Docker
 
 界面重构（2026）：顶部导航分为 **首页 / 房间 / 场景 / 审计日志（管理员）**，采用暖色家居设计系统与统一字号阶梯（正文 15–16px、辅助 13–14px、最小 12px），支持明暗主题与响应式。登录后首页只保留“回家 / 离家 / 睡眠 / 起夜”等快捷操作；执行时弹出轻量设备状态层，仅显示设备名与开/关，约 1.9 秒自动消失。房间页保留平面图、3D 沙盘、设备面板、环境曲线、场景报告、划分/删除房间与家具绑定等原有能力，并新增“添加”弹窗（全部 / 家具 / 设备分类）。
 
-平面图交互：点击房间页的“3D 沙盘”，进入整个户型的 Three.js 立体场景；9 个房间、墙体、家具和可控设备一次呈现，点击房间或设备可联动右侧控制面板。设备以可识别的实体模型呈现（灯、空调、冰箱、洗衣机、洗碗机、门锁等），模型来源为 Kenney 与 Poly Pizza，逐项署名见 [web/public/models/ATTRIBUTION.md](web/public/models/ATTRIBUTION.md)。温湿度、人体、光照、烟感等纯数据传感器不生成 3D 实体；拖动旋转、滚轮缩放、右键平移，按 Esc 或“退出 3D”返回平面图。2D 与 3D 共用同一份房间、家具与设备数据，状态经 WebSocket 同步。平面图新增门（门扇与开启弧线）、窗（双线窗框）、窗帘（波纹布帘）以及床、沙发、衣柜、餐桌、书桌、电视柜、床头柜等具体 SVG 图形；管理员可在房间页“应用真实户型”切换更贴近常见三居室的满铺模板（含 18 处门窗与家具布置，保留设备与账号）。
+平面图交互：点击房间页的“3D 沙盘”，进入当前楼层（一层 9 个房间或二层 7 个房间）的 Three.js 立体场景，墙体、家具和可控设备一次呈现，点击房间或设备可联动右侧控制面板。设备以可识别的实体模型呈现（灯、空调、冰箱、洗衣机、洗碗机、门锁等），模型来源为 Kenney 与 Poly Pizza，逐项署名见 [web/public/models/ATTRIBUTION.md](web/public/models/ATTRIBUTION.md)。温湿度、人体、光照、烟感等纯数据传感器不生成 3D 实体；拖动旋转、滚轮缩放、右键平移，按 Esc 或“退出 3D”返回平面图。2D 与 3D 共用同一份房间、家具与设备数据，状态经 WebSocket 同步。平面图新增门（门扇与开启弧线）、窗（双线窗框）、窗帘（波纹布帘）以及床、沙发、衣柜、餐桌、书桌、电视柜、床头柜等具体 SVG 图形；管理员可在房间页“应用真实户型”切换更贴近常见三居室的满铺模板（含 18 处门窗与家具布置，保留设备与账号）。
 
 空间管理：点击顶栏“空间管理”打开弹层，可新增矩形房间（自动生成墙段，拒绝与现有房间重叠）、重命名与删除房间；当前房间标题栏也提供“删除房间”，房间内不能有设备或家具，划分出的子房间删除后区域会并回父房间。按设备类型新增设备、改名与换房（换房自动解绑旧房间家具）、删除设备；维护家具类型的名称与默认尺寸，删除前检查引用。房间删除、类型删除均带引用约束，避免产生悬空数据。
 
@@ -75,11 +77,17 @@
 
 搜索与筛选：左栏提供设备名称/ID 关键字与类别筛选，输入防抖 200 ms；命中设备在平面图上以虚线圈高亮、未命中淡化，搜索结果可直接点击进入控制。
 
-运行配置：管理员顶栏“运行配置”可修改夏季/冬季目标温度、除湿阈值、过渡季目标、1℃ 滞回带宽与采样周期，保存后立即生效并写入审计日志。自定义场景改为“场景”页面的分步向导：填写名称 → 选择房间 → 多选设备 → 按设备类型设置（如空调直接输入目标温度）→ 确认保存；支持一个场景批量设置多台设备，并可编辑、删除、执行。场景触发支持在场、时段、季节与环境阈值条件，不满足时返回 `skipped` 与原因，不计入失败。
+运行配置：管理员顶栏“运行配置”可修改夏季/冬季目标温度、除湿阈值、过渡季目标、1℃ 滞回带宽与采样周期，并可配置 E1 环境自适应参数（自动开灯光照阈值/回差、高湿除湿阈值/回差、无人关闭延时、手动接管让位时长），保存后立即生效并写入审计日志；弹窗内还可查看最近自动化决策、立即执行环境策略，以及一键切换 **完整演示数据 / 空白环境**。自定义场景改为“场景”页面的分步向导：填写名称 → 多选房间 → 多选设备 → 按设备类型设置（如空调直接输入目标温度，并可设置 0–60 秒延时）→ 确认保存；支持一个场景批量设置多台设备，并可编辑、删除、执行。场景触发支持在场、时段、季节与环境阈值条件，不满足时返回 `skipped` 与原因，不计入失败。
+
+室外天气与环境自适应（E1）：后端通过 Open-Meteo 免费接口获取真实室外温度与湿度（默认上海，环境变量 `SMART_HOME_WEATHER_CITY/LAT/LON` 可覆盖，`SMART_HOME_WEATHER_OFFLINE=1` 可离线），缓存 10 分钟并带失败回退；首页与房间页显示室外天气，温控/场景决策优先使用真实室外温度。自动策略优先级：手动接管（近期手动操作让位）→ 无人超时关闭 → 高湿自动除湿 → 低照度自动开灯 → 滞回温控，所有决策写入 `automation_decisions` 并在设备面板时间线标注来源；传感器设备支持“传感器模拟”（有人/无人、无人时长、光照、温湿度）用于演示。
+
+自然语言控制（E3）：场景页提供“一句话控制”，支持“把客厅空调调到 26 度”“打开客厅灯”“把客厅灯亮度调到 60%”等中文指令；采用关键词解析作为大模型不可用时的降级路径（配置 `SMART_HOME_LLM_URL/API_KEY/MODEL` 时可选调用大模型），统一做能力白名单校验；解锁门锁、关闭冰箱等危险操作必须二次确认；执行结果写入审计日志。
 
 审计日志：管理员可见“审计日志”页面与 `/api/audit/logs`，记录时间、操作人、角色、操作类型、目标设备/场景/房间、变更内容与结果；覆盖设备指令、场景触发（含每台设备开关状态与结果）、自定义场景增删改、运行配置、房间/设备/家具/家具类型/楼层/门窗增删改、户型模板与数据导入。普通用户无权访问，后端返回 403。
 
-多层户型（Phase 1）：新增 `floors` 表（id/name/sort/elevation）与 `rooms.floor_id`，提供 `/api/floors` 与房间楼层筛选；默认内置一层（9 房间）与二层（7 房间、24 台设备、10 件家具、15 处门窗），登录后默认进入二层；房间页顶部支持楼层切换，管理员可新增楼层与删除空楼层，2D/3D 按当前楼层渲染；数据模型、接口与快照导入导出均已预留多层扩展，完整多层编辑器与楼梯导航留待后续。
+多层户型（Phase 1）：新增 `floors` 表（id/name/sort/elevation）与 `rooms.floor_id`，提供 `/api/floors` 与房间楼层筛选；默认内置一层（9 房间、41 台设备、10 件家具、17 处门窗）与二层（7 房间、24 台设备、10 件家具、15 处门窗），登录后默认进入二层；房间页顶部支持楼层切换，管理员可新增楼层与删除空楼层，2D/3D 按当前楼层渲染；数据模型、接口与快照导入导出均已预留多层扩展，完整多层编辑器与楼梯导航留待后续。
+
+演示数据切换：管理员“运行配置 → 演示数据”可一键切换完整演示数据（两层 16 房间 / 65 设备 / 20 家具 / 32 门窗）与空白环境（仅保留空的一层与家具类型，用于现场即兴操作），操作写入审计日志。天气数据来源：Open-Meteo（CC BY 4.0，https://open-meteo.com/）。
 
 场景可解释性：场景响应返回 `decision`（季节、室内外温度、湿度、目标温度、依据），执行明细顶部展示“当前…→目标…，因为…”；空调设备面板展示最近一次温控决策。
 
@@ -89,7 +97,7 @@
 
 界面与主题（P52）：顶部房间标签优先切换空间，场景卡片、平面图与控制面板形成“空间 → 场景 → 设备”的主线；支持明亮/暗色主题切换并记忆到本地，动效遵循 `prefers-reduced-motion`；1366×768 下控制面板收为底部抽屉，平面图自动适应可视高度，无横向滚动。
 
-第三方许可：3D 沙盘使用 [three.js](https://threejs.org/)（MIT License）；设备模型来自 [Kenney Furniture Kit](https://kenney.nl/assets/furniture-kit)（CC0 1.0）与 [Poly Pizza](https://poly.pizza/)（CC0 1.0 / CC-BY 3.0），逐项署名见 `web/public/models/ATTRIBUTION.md`。
+第三方许可：3D 沙盘使用 [three.js](https://threejs.org/)（MIT License）；设备模型来自 [Kenney Furniture Kit](https://kenney.nl/assets/furniture-kit)（CC0 1.0）与 [Poly Pizza](https://poly.pizza/)（CC0 1.0 / CC-BY 3.0），逐项署名见 `web/public/models/ATTRIBUTION.md`；室外天气来自 [Open-Meteo](https://open-meteo.com/)（CC BY 4.0）。
 
 ## 关键接口（契约冻结后以 `shared/contracts/` 为准）
 
@@ -98,8 +106,9 @@
 - `InventoryService`：房间、设备、家具类型与家具实例的校验与增删改
 - `ISceneStrategy.evaluate(ctx) -> list[DeviceCommand]` / `check_conditions(condition, ctx)`
 - `ClimatePolicy.target_temp(season, indoor, outdoor, humidity, config) -> TempDecision`
-- `ClimateLoop.tick(season=None) -> list[ClimateDecision]`
-- `Repository.get_device / list_devices / save_state / state_logs / env_history / export_snapshot / import_snapshot / transaction`
+- `ClimateLoop.tick(season=None) -> list[ClimateDecision]`（含 E1 自动灯光/除湿/无人关闭/手动接管与真实室外温度）
+- `weather.get_outdoor(force=False)`、`nlp.parse_command(repo, text)`
+- `Repository.get_device / list_devices / save_state / state_logs / env_history / export_snapshot / import_snapshot / reset_demo / manual_override_devices / automation_decisions / transaction`
 - `transfer.import_payload / export_csv / parse_csv`、`auth.create_token / verify_token`
 
 ## 文档索引
@@ -112,7 +121,8 @@
 - [测试报告](docs/06-测试报告.docx)
 - [详细设计说明书](docs/07-详细设计说明书.docx)
 - [用户手册](docs/08-用户手册.docx)
-- 配图目录：[docs/figures](docs/figures)
+- [代码互评与评审记录](docs/09-代码互评与评审记录.docx)
+- 配图目录：[docs/figures](docs/figures)、验收截图：[docs/screenshots](docs/screenshots)
 
 ## 启动方式
 
@@ -152,7 +162,7 @@ python -m pytest -q    # 58 个用例：策略、控制、鉴权、配置、导�
 
 ## 导入导出格式
 
-JSON 全量快照：`GET /api/export` 返回 `{version, rooms, furnitureTypes, devices, furniture}`；`POST /api/import` 接收同结构，按 ID upsert，校验失败返回 400，`detail.details` 含 `row/field/message`。
+JSON 全量快照：`GET /api/export` 返回 `{version, floors, rooms, openings, furnitureTypes, devices, furniture}`；`POST /api/import` 接收同结构，按 ID upsert，校验失败返回 400，`detail.details` 含 `row/field/message`。
 
 CSV 固定表头：
 
