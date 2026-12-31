@@ -818,7 +818,19 @@ async def climate_tick(season: str | None = None):
 
 # ---------- 室外天气 / E1 自动化 / 演示数据 / E3 自然语言 ----------
 @app.get("/api/weather/outdoor")
-def weather_outdoor(force: bool = False):
+def weather_outdoor(force: bool = False, lat: float | None = None, lon: float | None = None,
+                    city: str | None = None):
+    if (lat is None) != (lon is None):
+        raise DomainError("INVALID_LOCATION", "经纬度需要同时提供", 400)
+    if lat is not None and lon is not None:
+        if not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
+            raise DomainError("INVALID_LOCATION", "经纬度超出范围", 400)
+        name = (city or "").strip()[:40] or weather.reverse_city(lat, lon) or "当前位置"
+        data = weather.get_outdoor(
+            force=force,
+            settings={"city": name, "latitude": lat, "longitude": lon},
+        )
+        return {**data, "located": True}
     cfg = load_config(repo)
     return weather.get_outdoor(force=force, settings=cfg.get("weather"))
 

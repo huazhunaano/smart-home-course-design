@@ -152,7 +152,7 @@ export function SettingsDialog({ onClose, notify, onConfigChanged, onDemoSwitche
 
           <h3 className="settings-title">天气位置（Open-Meteo）</h3>
           <p className="hint">
-            城市用于界面显示，经纬度用于请求真实室外温湿度；修改并保存后会按新位置重新获取（无需重启后端）。
+            默认会自动尝试使用浏览器定位获取当前位置的室外温湿度；定位不可用或未授权时，使用此处的城市与经纬度作为回退，修改保存后立即生效。
           </p>
           {weather && (
             <div className="settings-grid">

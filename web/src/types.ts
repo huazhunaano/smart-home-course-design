@@ -174,6 +174,7 @@ export type OutdoorWeather = {
   city: string;
   latitude?: number;
   longitude?: number;
+  located?: boolean;
   temperature: number | null;
   humidity: number | null;
   source: string;

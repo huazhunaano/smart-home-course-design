@@ -152,8 +152,16 @@ export const api = {
     return res.text();
   },
 
-  weatherOutdoor: (force = false) =>
-    req<OutdoorWeather>(`/api/weather/outdoor${force ? "?force=true" : ""}`),
+  weatherOutdoor: (force = false, coords?: { latitude: number; longitude: number } | null) => {
+    const params = new URLSearchParams();
+    if (force) params.set("force", "true");
+    if (coords) {
+      params.set("lat", coords.latitude.toFixed(4));
+      params.set("lon", coords.longitude.toFixed(4));
+    }
+    const qs = params.toString();
+    return req<OutdoorWeather>(`/api/weather/outdoor${qs ? `?${qs}` : ""}`);
+  },
   automationDecisions: (limit = 20) =>
     req<AutomationDecision[]>(`/api/automation/decisions?limit=${limit}`),
   automationTick: (season?: string) =>

@@ -211,7 +211,7 @@ export function RoomsPage(props: Props) {
             <div className="room-hero-env">
               <div><span>室内温度</span><b>{env ? env.temperature.toFixed(1) : "--"}<small>℃</small></b></div>
               <div><span>室内湿度</span><b>{env ? env.humidity.toFixed(0) : "--"}<small>%</small></b></div>
-              <div className="outdoor-env" title={outdoor ? `来源：${outdoor.source}${outdoor.stale ? "（缓存）" : ""}` : undefined}>
+              <div className="outdoor-env" title={outdoor ? `${outdoor.located ? "基于当前位置 · " : ""}来源：${outdoor.source}${outdoor.stale ? "（缓存）" : ""}` : undefined}>
                 <span>室外 · {outdoor?.city ?? "天气"}</span>
                 <b>{outdoor?.available && outdoor.temperature != null ? outdoor.temperature.toFixed(1) : "--"}<small>℃</small></b>
                 <em>{outdoor?.available ? `湿度 ${outdoor.humidity ?? "--"}%${outdoor.stale ? " · 缓存" : ""}` : "暂无天气数据"}</em>

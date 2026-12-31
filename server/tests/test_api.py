@@ -875,3 +875,35 @@ def test_weather_location_configurable_by_admin(client, monkeypatch):
     client.put("/api/config", json={"weather": {
         "city": "上海", "latitude": 31.2304, "longitude": 121.4737,
     }})
+
+
+def test_weather_outdoor_uses_client_location(client, monkeypatch):
+    from app import weather
+
+    calls = []
+    monkeypatch.delenv("SMART_HOME_WEATHER_OFFLINE", raising=False)
+    monkeypatch.setattr(weather, "_request_open_meteo",
+                        lambda lat, lon: (calls.append((lat, lon)) or (21.5, 63.0)))
+    monkeypatch.setattr(weather, "_request_reverse_geocode", lambda lat, lon: "广州市")
+    weather.clear_cache()
+
+    res = client.get("/api/weather/outdoor", params={
+        "force": "true", "lat": "23.1291", "lon": "113.2644",
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["available"] is True and data["located"] is True
+    assert data["city"] == "广州市" and data["temperature"] == 21.5
+    assert calls and abs(calls[-1][0] - 23.1291) < 1e-6 and abs(calls[-1][1] - 113.2644) < 1e-6
+
+    # 反查城市失败时回退为“当前位置”
+    weather.clear_cache()
+    monkeypatch.setattr(weather, "_request_reverse_geocode",
+                        lambda lat, lon: (_ for _ in ()).throw(RuntimeError("offline")))
+    fallback = client.get("/api/weather/outdoor", params={
+        "force": "true", "lat": "30.5", "lon": "114.3",
+    }).json()
+    assert fallback["available"] is True and fallback["city"] == "当前位置"
+
+    assert client.get("/api/weather/outdoor", params={"lat": 100, "lon": 113}).status_code == 400
+    assert client.get("/api/weather/outdoor", params={"lat": 30.5}).status_code == 400

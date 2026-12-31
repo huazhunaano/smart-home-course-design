@@ -1,5 +1,6 @@
 import type { Device, OutdoorWeather, Scene, User } from "../types";
 import { SceneIcon } from "../components/icons";
+import { NlControl } from "../components/NlControl";
 
 type Props = {
   user: User | null;
@@ -9,6 +10,8 @@ type Props = {
   busyScene: string | null;
   outdoor: OutdoorWeather | null;
   onTrigger: (scene: Scene) => void;
+  onReload: () => Promise<void>;
+  notify: (text: string, bad?: boolean) => void;
 };
 
 const SCENE_DESC: Record<string, string> = {
@@ -27,7 +30,7 @@ function greetingLine(): string {
   return "晚上好，辛苦了";
 }
 
-export function HomePage({ scenes, devices, online, busyScene, outdoor, onTrigger }: Props) {
+export function HomePage({ scenes, devices, online, busyScene, outdoor, onTrigger, onReload, notify }: Props) {
   const builtIn = scenes.filter((s) => !s.custom);
   const custom = scenes.filter((s) => s.custom);
   const onCount = devices.filter((d) => d.state?.power === true).length;
@@ -48,7 +51,8 @@ export function HomePage({ scenes, devices, online, busyScene, outdoor, onTrigge
           {outdoor?.available && outdoor.temperature != null && (
             <>
               <i />
-              <span className="outdoor-inline" title={`来源：${outdoor.source}${outdoor.stale ? "（缓存）" : ""}`}>
+              <span className="outdoor-inline"
+                title={`${outdoor.located ? "基于当前位置 · " : ""}来源：${outdoor.source}${outdoor.stale ? "（缓存）" : ""}`}>
                 室外 {outdoor.city} {outdoor.temperature.toFixed(1)}℃ / 湿度 {outdoor.humidity ?? "--"}%
               </span>
             </>
@@ -90,6 +94,8 @@ export function HomePage({ scenes, devices, online, busyScene, outdoor, onTrigge
           </div>
         )}
       </section>
+
+      <NlControl onReload={onReload} notify={notify} />
     </div>
   );
 }

@@ -181,9 +181,11 @@ export default function App() {
     }
   }, []);
 
+  const coordsRef = useRef<{ latitude: number; longitude: number } | null>(null);
+
   const loadOutdoor = useCallback(async (force = false) => {
     try {
-      const value = await api.weatherOutdoor(force);
+      const value = await api.weatherOutdoor(force, coordsRef.current);
       setOutdoor(value);
     } catch {
       setOutdoor(null);
@@ -192,9 +194,28 @@ export default function App() {
 
   useEffect(() => {
     if (authState !== "ready") return;
+    let cancelled = false;
+    // 先按配置位置加载，随后尝试浏览器定位；定位成功后自动改用当前位置刷新
     void loadOutdoor();
+    if ("geolocation" in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (cancelled) return;
+          coordsRef.current = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+          };
+          void loadOutdoor(true);
+        },
+        () => undefined,
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 },
+      );
+    }
     const timer = window.setInterval(() => void loadOutdoor(), 600000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [authState, loadOutdoor]);
 
   useEffect(() => {
@@ -703,6 +724,8 @@ export default function App() {
             busyScene={busyScene}
             outdoor={outdoor}
             onTrigger={(scene) => void onTrigger(scene, undefined)}
+            onReload={loadAll}
+            notify={notify}
           />
         )}
 
