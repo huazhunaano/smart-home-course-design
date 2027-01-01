@@ -44,6 +44,25 @@ function initialTheme(): Theme {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
+type PlacementKind = "furniture" | "device";
+type PlacementAction = "move" | "rotate";
+type PlacementValues = { x?: number | null; y?: number | null; rotation?: number; roomId?: string };
+type PlacementRecord = {
+  kind: PlacementKind;
+  action: PlacementAction;
+  id: string;
+  name: string;
+  before: PlacementValues;
+  after: PlacementValues;
+};
+
+function readStored(key: string): string | null {
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+function writeStored(key: string, value: string) {
+  try { window.localStorage.setItem(key, value); } catch { /* 存储不可用时忽略 */ }
+}
+
 export default function App() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -60,7 +79,7 @@ export default function App() {
   const [overlay, setOverlay] = useState<{ sceneName: string; run: SceneRun } | null>(null);
   const [busyScene, setBusyScene] = useState<string | null>(null);
   const [retryCommand, setRetryCommand] = useState<CommandReq | null>(null);
-  const [selectedFloor, setSelectedFloor] = useState("F2");
+  const [selectedFloor, setSelectedFloor] = useState(() => readStored("smarthome_floor") || "F2");
   const [selectedRoom, setSelectedRoom] = useState("R2");
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [selectedFurniture, setSelectedFurniture] = useState<string | null>(null);
@@ -70,7 +89,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [view, setView] = useState<View>("home");
-  const [view3d, setView3d] = useState(false);
+  const [view3d, setView3d] = useState(() => readStored("smarthome_view3d") === "1" && hasWebGL());
   const [manageOpen, setManageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -83,6 +102,11 @@ export default function App() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const toastTimer = useRef<number | undefined>(undefined);
+  const [undoStack, setUndoStack] = useState<PlacementRecord[]>([]);
+  const [redoStack, setRedoStack] = useState<PlacementRecord[]>([]);
+  const undoRef = useRef<() => void>(() => {});
+  const redoRef = useRef<() => void>(() => {});
+  const historyBusy = useRef(false);
 
   const notify = useCallback((text: string, bad = false) => {
     setToast({ text, bad });
@@ -104,6 +128,8 @@ export default function App() {
     setCustomScenes(cs);
     setFloors(fl);
     setOpenings(op);
+    setUndoStack([]);
+    setRedoStack([]);
     const firstFloor = fl[0]?.id ?? "F1";
     const defaultFloor = fl.some((x) => x.id === "F2") ? "F2" : firstFloor;
     setSelectedFloor((prev) => {
@@ -174,6 +200,10 @@ export default function App() {
   useEffect(() => {
     if (user && user.role !== "admin" && view === "audit") setView("home");
   }, [user, view]);
+
+  // 记忆楼层与 2D/3D 模式，刷新后回到上次所在视图
+  useEffect(() => { writeStored("smarthome_floor", selectedFloor); }, [selectedFloor]);
+  useEffect(() => { writeStored("smarthome_view3d", view3d ? "1" : "0"); }, [view3d]);
 
   const loadEnv = useCallback(async (roomId: string) => {
     try {
@@ -509,23 +539,86 @@ export default function App() {
     }
   };
 
+  const recordPlacement = useCallback((record: PlacementRecord) => {
+    setUndoStack((prev) => [...prev.slice(-19), record]);
+    setRedoStack([]);
+  }, []);
+
+  const applyPlacement = useCallback(async (record: PlacementRecord, values: PlacementValues) => {
+    if (record.kind === "furniture") {
+      if (record.action === "move" && typeof values.x === "number" && typeof values.y === "number") {
+        setFurniture((prev) => prev.map((f) => (f.id === record.id ? { ...f, x: values.x!, y: values.y! } : f)));
+        await api.moveFurniture(record.id, values.x, values.y);
+      } else if (record.action === "rotate" && typeof values.rotation === "number") {
+        setFurniture((prev) => prev.map((f) => (f.id === record.id ? { ...f, rotation: values.rotation! } : f)));
+        await api.rotateFurniture(record.id, values.rotation);
+      }
+      return;
+    }
+    if (record.action === "move") {
+      const auto = values.x === null && values.y === null;
+      const body: Partial<{ x: number; y: number; free: boolean; auto: boolean; roomId: string }> = auto
+        ? { auto: true }
+        : { x: values.x ?? 0, y: values.y ?? 0, free: true };
+      if (values.roomId) body.roomId = values.roomId;
+      setDevices((prev) => prev.map((d) => (d.id === record.id
+        ? {
+          ...d,
+          x: auto ? undefined : (values.x as number),
+          y: auto ? undefined : (values.y as number),
+          ...(values.roomId ? { roomId: values.roomId } : {}),
+        } : d)));
+      const res = await api.updateDevice(record.id, body);
+      const unbound = res?.unboundFurniture ?? [];
+      if (unbound.length) {
+        const ids = new Set(unbound.map((item) => item.id));
+        setFurniture((prev) => prev.map((f) => (ids.has(f.id) ? { ...f, deviceId: null } : f)));
+      }
+    } else if (record.action === "rotate" && typeof values.rotation === "number") {
+      setDevices((prev) => prev.map((d) => (d.id === record.id ? { ...d, rotation: values.rotation! } : d)));
+      await api.updateDevice(record.id, { rotation: values.rotation });
+    }
+  }, []);
+
   const onMoveFurniture = async (id: string, x: number, y: number) => {
     const before = furniture.find((f) => f.id === id);
     setFurniture((prev) => prev.map((f) => (f.id === id ? { ...f, x, y } : f)));
     try {
       await api.moveFurniture(id, x, y);
+      if (before && (before.x !== x || before.y !== y)) {
+        recordPlacement({
+          kind: "furniture", action: "move", id, name: before.name,
+          before: { x: before.x, y: before.y }, after: { x, y },
+        });
+      }
     } catch (e: any) {
       if (before) setFurniture((prev) => prev.map((f) => (f.id === id ? before : f)));
       notify(String(e.message || e), true);
     }
   };
 
-  const onMoveDevice = async (id: string, x: number, y: number) => {
+  const onMoveDevice = async (id: string, x: number, y: number, roomId?: string) => {
     const before = devices.find((d) => d.id === id);
     if (!before) return;
-    setDevices((prev) => prev.map((d) => (d.id === id ? { ...d, x, y } : d)));
+    const nextRoom = roomId && roomId !== before.roomId ? roomId : undefined;
+    const body: Partial<{ x: number; y: number; free: boolean; roomId: string }> = { x, y, free: true };
+    if (nextRoom) body.roomId = nextRoom;
+    setDevices((prev) => prev.map((d) => (d.id === id ? { ...d, x, y, ...(nextRoom ? { roomId: nextRoom } : {}) } : d)));
     try {
-      await api.updateDevice(id, { x, y });
+      const res = await api.updateDevice(id, body);
+      const unbound = res?.unboundFurniture ?? [];
+      if (unbound.length) {
+        const ids = new Set(unbound.map((item) => item.id));
+        setFurniture((prev) => prev.map((f) => (ids.has(f.id) ? { ...f, deviceId: null } : f)));
+        notify(`${before.name} 已换房，并解除与 ${unbound.length} 件家具的绑定`);
+      }
+      if ((before.x ?? null) !== x || (before.y ?? null) !== y || before.roomId !== (nextRoom ?? before.roomId)) {
+        recordPlacement({
+          kind: "device", action: "move", id, name: before.name,
+          before: { x: before.x ?? null, y: before.y ?? null, roomId: before.roomId },
+          after: { x, y, roomId: nextRoom ?? before.roomId },
+        });
+      }
     } catch (e: any) {
       setDevices((prev) => prev.map((d) => (d.id === id ? before : d)));
       notify(String(e?.message || e), true);
@@ -535,9 +628,16 @@ export default function App() {
   const onRotateDevice = async (id: string, rotation: number) => {
     const before = devices.find((d) => d.id === id);
     if (!before) return;
+    const prevRot = Number(before.rotation ?? 0);
     setDevices((prev) => prev.map((d) => (d.id === id ? { ...d, rotation } : d)));
     try {
       await api.updateDevice(id, { rotation });
+      if (prevRot !== rotation) {
+        recordPlacement({
+          kind: "device", action: "rotate", id, name: before.name,
+          before: { rotation: prevRot }, after: { rotation },
+        });
+      }
     } catch (e: any) {
       setDevices((prev) => prev.map((d) => (d.id === id ? before : d)));
       notify(String(e?.message || e), true);
@@ -550,11 +650,51 @@ export default function App() {
     setFurniture((prev) => prev.map((f) => (f.id === id ? { ...f, rotation } : f)));
     try {
       await api.rotateFurniture(id, rotation);
+      if (before.rotation !== rotation) {
+        recordPlacement({
+          kind: "furniture", action: "rotate", id, name: before.name,
+          before: { rotation: before.rotation }, after: { rotation },
+        });
+      }
     } catch (e: any) {
       setFurniture((prev) => prev.map((f) => (f.id === id ? before : f)));
       notify(String(e?.message || e), true);
     }
   };
+
+  const undoPlacement = async () => {
+    if (historyBusy.current || undoStack.length === 0) return;
+    const record = undoStack[undoStack.length - 1];
+    historyBusy.current = true;
+    try {
+      await applyPlacement(record, record.before);
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((prev) => [...prev, record]);
+      notify(`已撤销「${record.name}」${record.action === "move" ? "移动" : "旋转"}`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    } finally {
+      historyBusy.current = false;
+    }
+  };
+
+  const redoPlacement = async () => {
+    if (historyBusy.current || redoStack.length === 0) return;
+    const record = redoStack[redoStack.length - 1];
+    historyBusy.current = true;
+    try {
+      await applyPlacement(record, record.after);
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((prev) => [...prev, record]);
+      notify(`已重做「${record.name}」${record.action === "move" ? "移动" : "旋转"}`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    } finally {
+      historyBusy.current = false;
+    }
+  };
+  undoRef.current = () => { void undoPlacement(); };
+  redoRef.current = () => { void redoPlacement(); };
 
   const onAddFurniture = async (typeId: string, roomId: string) => {
     const type = types.find((t) => t.id === typeId);
@@ -650,8 +790,20 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || targetEl?.isContentEditable) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redoRef.current();
+        else undoRef.current();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redoRef.current();
+        return;
+      }
       if (e.key === "Escape") {
         if (manageOpen) { setManageOpen(false); return; }
         if (settingsOpen) { setSettingsOpen(false); return; }
@@ -836,6 +988,10 @@ export default function App() {
             onAddFurniture={onAddFurniture}
             onDropFurniture={onDropFurniture}
             onAddDevice={onAddDevice}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+            onUndo={() => undoRef.current()}
+            onRedo={() => redoRef.current()}
             notify={notify}
             onCommand={onCommand}
             onRetry={onRetry}

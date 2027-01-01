@@ -61,6 +61,17 @@ class SimulatedDriver:
             self._state["online"] = True
             if cap == "power" and self.type == "ac":
                 self._state["currentTemp"] = self._state.get("currentTemp", 28)
+            if self.type == "light":
+                if cap == "power" and value is True:
+                    if float(self._state.get("brightness") or 0) <= 0:
+                        self._state["brightness"] = 80
+                elif cap == "brightness" and isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                    self._state["power"] = True
+                elif cap == "colorTemp":
+                    if self._state.get("power") is not True:
+                        if float(self._state.get("brightness") or 0) <= 0:
+                            self._state["brightness"] = 80
+                        self._state["power"] = True
             if cap == "targetTemp" and self.type == "ac" and value is not None:
                 cur = float(self._state.get("currentTemp", value))
                 target = float(value)

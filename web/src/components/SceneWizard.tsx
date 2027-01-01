@@ -31,7 +31,6 @@ const CAP_LABELS: Record<string, string> = {
 const CAPS_BY_TYPE: Record<string, string[]> = {
   light: ["power", "brightness", "colorTemp"],
   ac: ["power", "mode", "targetTemp", "fanSpeed"],
-  curtain: ["position"],
   lock: ["lockState"],
   tv: ["power", "volume"],
   speaker: ["power", "volume"],

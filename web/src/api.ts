@@ -220,7 +220,7 @@ export const api = {
 
   addDevice: (body: { roomId: string; type: string; name?: string }) =>
     req<Device>("/api/devices", { method: "POST", body: JSON.stringify(body) }),
-  updateDevice: (id: string, body: Partial<{ name: string; roomId: string; x: number; y: number; rotation: number }>) =>
+  updateDevice: (id: string, body: Partial<{ name: string; roomId: string; x: number; y: number; rotation: number; free: boolean; auto: boolean }>) =>
     req<Device & { unboundFurniture?: { id: string; name: string }[] }>(
       `/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteDevice: (id: string) => req(`/api/devices/${id}`, { method: "DELETE" }),
@@ -240,8 +240,8 @@ export const api = {
   updateFurniture: (id: string, body: Partial<Furniture>) =>
     req<Furniture>(`/api/furniture/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   moveFurniture: (id: string, x: number, y: number) =>
-    req<Furniture>(`/api/furniture/${id}`, { method: "PATCH", body: JSON.stringify({ x, y }) }),
+    req<Furniture>(`/api/furniture/${id}`, { method: "PATCH", body: JSON.stringify({ x, y, free: true }) }),
   rotateFurniture: (id: string, rotation: number) =>
-    req<Furniture>(`/api/furniture/${id}`, { method: "PATCH", body: JSON.stringify({ rotation }) }),
+    req<Furniture>(`/api/furniture/${id}`, { method: "PATCH", body: JSON.stringify({ rotation, free: true }) }),
   deleteFurniture: (id: string) => req(`/api/furniture/${id}`, { method: "DELETE" }),
 };

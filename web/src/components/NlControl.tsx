@@ -42,13 +42,13 @@ export function NlControl({ onReload, notify }: Props) {
       <div className="nl-row">
         <input value={nlText} onChange={(e) => { setNlText(e.target.value); }}
           onKeyDown={(e) => { if (e.key === "Enter") void runNl(false); }}
-          placeholder="例如：把客厅空调调到 26 度 / 打开客厅灯 / 拉开客厅窗帘" />
+          placeholder="例如：把客厅空调调到 26 度 / 打开客厅灯 / 把客厅灯亮度调到 60%" />
         <button className="btn" disabled={nlBusy || !nlText.trim()} onClick={() => void runNl(false)}>
           {nlBusy ? "解析中…" : "发送"}
         </button>
       </div>
       <div className="nl-examples">
-        {["把客厅空调调到 26 度", "打开客厅灯", "把客厅灯亮度调到 60%", "拉开主卧窗帘"].map((example) => (
+        {["把客厅空调调到 26 度", "打开客厅灯", "把客厅灯亮度调到 60%", "打开主卧床头灯"].map((example) => (
           <button key={example} className="nl-example" onClick={() => setNlText(example)}>{example}</button>
         ))}
       </div>

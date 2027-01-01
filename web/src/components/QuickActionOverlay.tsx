@@ -10,7 +10,6 @@ type Props = {
 
 function isOn(device: Device | undefined, state: Record<string, any>): boolean {
   if (typeof state.power === "boolean") return state.power;
-  if (device?.type === "curtain") return Number(state.position ?? 0) > 0;
   if (device?.type === "lock") return state.lockState === "unlocked";
   return false;
 }
