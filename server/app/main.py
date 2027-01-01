@@ -231,6 +231,8 @@ class DevicePatch(BaseModel):
     rotation: float | None = None
     # 3D 沙盘自由拖拽：true 时跳过按房间边界的落点校验
     free: bool = False
+    # 恢复自动落位：清空手动坐标（撤销“拖动设备”时使用）
+    auto: bool = False
 
 
 class FurnitureTypeIn(BaseModel):

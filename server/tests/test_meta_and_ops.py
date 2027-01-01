@@ -159,6 +159,23 @@ def test_light_driver_auto_power_and_brightness(client):
     assert client.delete(f"/api/devices/{did}").status_code == 200
 
 
+def test_device_auto_place_clears_custom_position(client):
+    """auto=true 清空手动落点坐标（供撤销设备拖动使用），房间不变。"""
+    created = client.post("/api/devices", json={"roomId": "R2", "type": "socket"}).json()
+    did = created["id"]
+    moved = client.patch(f"/api/devices/{did}", json={"x": 320, "y": 240, "free": True})
+    assert moved.status_code == 200 and (moved.json()["x"], moved.json()["y"]) == (320, 240)
+    auto = client.patch(f"/api/devices/{did}", json={"auto": True})
+    assert auto.status_code == 200
+    body = auto.json()
+    assert body["x"] is None and body["y"] is None
+    assert body["roomId"] == "R2"
+    # 清除手动坐标后仍可按房间边界正常重新放置
+    again = client.patch(f"/api/devices/{did}", json={"x": 320, "y": 240, "free": True})
+    assert again.status_code == 200 and (again.json()["x"], again.json()["y"]) == (320, 240)
+    assert client.delete(f"/api/devices/{did}").status_code == 200
+
+
 def test_password_policy():
     assert auth.validate_password("short") is not None
     assert auth.validate_password("12345678") is not None

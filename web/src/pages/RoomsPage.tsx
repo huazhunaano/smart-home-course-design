@@ -78,7 +78,7 @@ type Props = {
   onApplyTemplate: () => void;
   onCarveRoom: (parentId: string, name: string, polygon: number[][]) => Promise<boolean>;
   onMoveFurniture: (id: string, x: number, y: number) => void;
-  onMoveDevice: (id: string, x: number, y: number) => void;
+  onMoveDevice: (id: string, x: number, y: number, roomId?: string) => void;
   onRotateDevice: (id: string, rotation: number) => void;
   onSetFurnitureRotation: (id: string, rotation: number) => void;
   onBindFurniture: (id: string, deviceId: string | null) => void;
@@ -88,6 +88,10 @@ type Props = {
   onAddFurniture: (typeId: string, roomId: string) => Promise<void>;
   onDropFurniture: (typeId: string, roomId: string, x: number, y: number) => Promise<void>;
   onAddDevice: (type: string, name: string, roomId: string) => Promise<void>;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   notify: (text: string, bad?: boolean) => void;
   onCommand: (deviceId: string, capability: string, value: unknown, requestId?: string) => Promise<void>;
   onRetry: () => void;
@@ -197,6 +201,14 @@ export function RoomsPage(props: Props) {
           <button className="btn ghost" onClick={props.onToggle3D}>
             {view3d ? "返回 2D" : "3D 沙盘"}
           </button>
+          {(props.canUndo || props.canRedo) && (
+            <>
+              <button className="btn ghost" disabled={!props.canUndo} onClick={props.onUndo}
+                title="撤销上一次家具/设备摆位或旋转（Ctrl+Z）">撤销</button>
+              <button className="btn ghost" disabled={!props.canRedo} onClick={props.onRedo}
+                title="重做（Ctrl+Shift+Z / Ctrl+Y）">重做</button>
+            </>
+          )}
         </div>
       </header>
 

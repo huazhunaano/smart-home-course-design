@@ -487,7 +487,7 @@ type Props = {
   onSelectDevice: (id: string) => void;
   onSelectFurniture: (id: string) => void;
   onMoveFurniture: (id: string, x: number, y: number) => void | Promise<void>;
-  onMoveDevice: (id: string, x: number, y: number) => void | Promise<void>;
+  onMoveDevice: (id: string, x: number, y: number, roomId?: string) => void | Promise<void>;
   onRotateFurniture: (id: string, rotation: number) => void | Promise<void>;
   onRotateDevice: (id: string, rotation: number) => void | Promise<void>;
   /** 当前楼层 id：用于按楼层记忆 3D 相机视角 */
@@ -502,6 +502,8 @@ type RoomVisual = {
   outlineMat: THREE.LineBasicMaterial;
 };
 
+type DebugPart = { obj: THREE.Object3D; x: number; y: number; z: number; followsY: boolean };
+
 type Marker = {
   ball: THREE.Mesh;
   pole: THREE.Mesh;
@@ -510,6 +512,9 @@ type Marker = {
   halo: THREE.Mesh;
   roomId: string;
   model?: THREE.Group;
+  /** 校准/原地同步用的基准位置（不含调试偏移） */
+  debugParts?: DebugPart[];
+  debugRotBase?: number;
 };
 
 type LampGlow = { glow: THREE.Sprite; beam: THREE.Mesh | null; beamMat: THREE.MeshBasicMaterial | null };
@@ -567,6 +572,18 @@ function formatClockSeconds(hour: number): string {
   return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
 }
 
+/** 实时同步开启时每秒刷新显示的时钟（不影响父组件的 3D 渲染与光照计算） */
+function LiveClock({ liveSync, timeOfDay }: { liveSync: boolean; timeOfDay: number }) {
+  const [now, setNow] = useState(() => currentTimeOfDay());
+  useEffect(() => {
+    if (!liveSync) return;
+    setNow(currentTimeOfDay());
+    const id = window.setInterval(() => setNow(currentTimeOfDay()), 1000);
+    return () => window.clearInterval(id);
+  }, [liveSync]);
+  return <b>{liveSync ? formatClockSeconds(now) : formatClock(timeOfDay)}</b>;
+}
+
 function daylightState(hour: number) {
   const h = ((hour % 24) + 24) % 24;
   const sunEl = Math.sin(((h - 6) / 12) * Math.PI);
@@ -618,6 +635,9 @@ function applySceneLighting(state: SceneLighting) {
     if (point) {
       point.intensity = shaped * LIGHT_POINT_MAX;
       point.visible = level > 0;
+      // 未点亮（或亮度映射后为 0）的灯不参与阴影渲染，减少阴影通道开销
+      const castShadow = shaped > 0.001;
+      if (point.castShadow !== castShadow) point.castShadow = castShadow;
       point.color.copy(lightColor);
     }
     const effect = effects?.get(d.id);
@@ -761,7 +781,10 @@ export function Scene3D(props: Props) {
   const debugModeRef = useRef(debugMode);
   debugModeRef.current = debugMode;
   const debugRegistryRef = useRef(new Map<string, (off: DebugOffset) => void>());
+  const syncTransformsRef = useRef<(() => void) | null>(null);
   const lastBuiltFloorRef = useRef<string | null>(null);
+  const latestRef = useRef({ rooms, devices, furniture, types, openings });
+  latestRef.current = { rooms, devices, furniture, types, openings };
   const sceneRef = useRef<THREE.Scene | null>(null);
   const sunAnchorRef = useRef<{ x: number; z: number; span: number } | null>(null);
   const dayBgRef = useRef<THREE.Color>(new THREE.Color(0xf6f6f6));
@@ -807,9 +830,12 @@ export function Scene3D(props: Props) {
   const roomSig = rooms.map((r) =>
     `${r.id}:${r.name}:${r.polygon.map((p) => p.join(",")).join(";")}:` +
     `${(r.walls ?? []).map((w) => w.join(",")).join(";")}`).join("|");
-  const deviceSig = devices.map((d) => `${d.id}:${d.roomId}:${d.type}:${d.x ?? ""}:${d.y ?? ""}:${d.rotation ?? ""}`).join("|");
+  // 位置/朝向变化不写入签名（由 syncTransforms 原地更新，避免每次拖动/旋转都重建整个场景）；
+  // 窗帘的落位依赖最近窗户，仍随坐标变化重建
+  const deviceSig = devices.map((d) => `${d.id}:${d.roomId}:${d.type}` +
+    (d.type === "curtain" ? `:${d.x ?? ""}:${d.y ?? ""}:${d.rotation ?? ""}` : "")).join("|");
   const furnitureSig = furniture.map((f) =>
-    `${f.id}:${f.roomId}:${f.typeId}:${f.x}:${f.y}:${f.rotation}:${f.deviceId ?? ""}`).join("|");
+    `${f.id}:${f.roomId}:${f.typeId}:${f.deviceId ?? ""}`).join("|");
   const typeSig = types.map((t) => `${t.id}:${t.w}:${t.h}`).join("|");
   const openingSig = openings.map((o) => `${o.id}:${o.roomId}:${o.kind}:${o.x1}:${o.y1}:${o.x2}:${o.y2}:${o.swing}`).join("|");
 
@@ -1222,13 +1248,17 @@ export function Scene3D(props: Props) {
       holder.userData.furnitureId = f.id;
       holder.userData.roomId = f.roomId;
       {
-        const baseX = holder.position.x;
-        const baseY = holder.position.y;
-        const baseZ = holder.position.z;
-        const baseRot = holder.rotation.y;
+        const dbgBase = {
+          x: holder.position.x,
+          y: holder.position.y,
+          z: holder.position.z,
+          rot: holder.rotation.y,
+        };
+        holder.userData.dbgBase = dbgBase;
         registerDebug(`furniture:${f.id}`, (off) => {
-          holder.position.set(baseX + off.dx * CM, baseY + off.dz * CM, baseZ + off.dy * CM);
-          holder.rotation.y = baseRot + (off.rot * Math.PI) / 180;
+          const b = holder.userData.dbgBase as { x: number; y: number; z: number; rot: number };
+          holder.position.set(b.x + off.dx * CM, b.y + off.dz * CM, b.z + off.dy * CM);
+          holder.rotation.y = b.rot + (off.rot * Math.PI) / 180;
         });
       }
       const placeholder = box(w, h, d, cssColor("--scene-furniture", 0xebebeb), false);
@@ -1656,26 +1686,35 @@ export function Scene3D(props: Props) {
     const registerDeviceDebug = (id: string, marker: Marker, alreadyShifted: boolean) => {
       const key = `device:${id}`;
       const applied = alreadyShifted ? normalizeDebugOffset(calibrationRef.current[key]) : DEBUG_OFFSET_ZERO;
-      const baseOf = (obj: THREE.Object3D) => ({
+      const baseOf = (obj: THREE.Object3D, followsY: boolean) => ({
         obj,
         x: obj.position.x - applied.dx * CM,
         y: obj.position.y - applied.dz * CM,
         z: obj.position.z - applied.dy * CM,
+        followsY,
       });
       const light = lightPointsRef.current.get(id);
       const fx = lightEffectsRef.current.get(id);
-      const parts: { obj: THREE.Object3D; x: number; y: number; z: number }[] = [];
+      const parts: DebugPart[] = [];
+      const model = marker.model;
       for (const obj of [marker.model, marker.ball, marker.pole, marker.ring, marker.halo,
         marker.hit, light, fx?.glow, fx?.beam]) {
-        if (obj) parts.push(baseOf(obj));
+        if (!obj) continue;
+        // 模型、点光源、光晕/光束与拾取球随安装基准高度变化；地面环/光柱保持地面固定
+        const followsY = obj === marker.model || obj === light || obj === fx?.glow
+          || obj === fx?.beam || obj === marker.hit;
+        parts.push(baseOf(obj, followsY));
       }
-      const model = marker.model;
-      const rotBase = model ? model.rotation.y - (applied.rot * Math.PI) / 180 : 0;
+      marker.debugParts = parts;
+      marker.debugRotBase = model ? model.rotation.y - (applied.rot * Math.PI) / 180 : 0;
       registerDebug(key, (off) => {
-        for (const p of parts) {
+        const curParts = marker.debugParts ?? [];
+        for (const p of curParts) {
           p.obj.position.set(p.x + off.dx * CM, p.y + off.dz * CM, p.z + off.dy * CM);
         }
-        if (model) model.rotation.y = rotBase + (off.rot * Math.PI) / 180;
+        if (marker.model) {
+          marker.model.rotation.y = (marker.debugRotBase ?? 0) + (off.rot * Math.PI) / 180;
+        }
       });
     };
 
@@ -1802,7 +1841,112 @@ export function Scene3D(props: Props) {
       effects: lightEffectsRef.current,
     });
 
-    const selectedMarkerRoom = selectedDevice
+    // 摆位/旋转原地同步：拖动或旋转提交后只更新受影响对象的变换与校准基准，不再重建整个 Three.js 场景
+    const shiftMarkerBase = (id: string, dx: number, dz: number) => {
+      const mk = markers.current.get(id);
+      if (!mk?.debugParts) return;
+      for (const p of mk.debugParts) { p.x += dx; p.z += dz; }
+      debugRegistryRef.current.get(`device:${id}`)?.(normalizeDebugOffset(calibrationRef.current[`device:${id}`]));
+    };
+    syncTransformsRef.current = () => {
+      const cur = latestRef.current;
+      const fs = cur.furniture;
+      const ds = cur.devices;
+      const ts = cur.types;
+      const rs = cur.rooms;
+      const typeMapT = new Map(ts.map((t) => [t.id, t]));
+      const posMap = devicePositions(rs, ds, fs, ts, cur.openings);
+      const dbgOff = (key: string) => normalizeDebugOffset(calibrationRef.current[key]);
+      // 1) 家具：更新基准位置/朝向，并带动未自定义坐标的绑定设备
+      for (const f of fs) {
+        const holder = furnitureMeshes.current.get(f.id);
+        const base = holder?.userData.dbgBase as { x: number; y: number; z: number; rot: number } | undefined;
+        if (!holder || !base) continue;
+        const t = typeMapT.get(f.typeId);
+        const w = (t?.w ?? 80) * CM;
+        const d = (t?.h ?? 60) * CM;
+        const nx = wx(f.x) + w / 2;
+        const nz = wz(f.y) - d / 2;
+        const nrot = (f.rotation * Math.PI) / 180;
+        if (base.x === nx && base.z === nz && base.rot === nrot) continue;
+        const dx = nx - base.x;
+        const dz = nz - base.z;
+        base.x = nx;
+        base.z = nz;
+        base.rot = nrot;
+        debugRegistryRef.current.get(`furniture:${f.id}`)?.(dbgOff(`furniture:${f.id}`));
+        if (f.deviceId && (dx !== 0 || dz !== 0)) {
+          const bound = ds.find((item) => item.id === f.deviceId);
+          const hasOwnPos = !!bound && typeof bound.x === "number" && typeof bound.y === "number";
+          if (bound && !hasOwnPos) shiftMarkerBase(bound.id, dx, dz);
+        }
+      }
+      // 2) 设备：更新锚点/朝向/安装高度（窗帘与换房仍由重建处理）
+      for (const dev of ds) {
+        if (dev.type === "curtain") continue;
+        const marker = markers.current.get(dev.id);
+        if (!marker || !marker.debugParts) continue;
+        const room = rs.find((r) => r.id === dev.roomId);
+        const { spec } = modelFor(dev);
+        const hasXY = typeof dev.x === "number" && typeof dev.y === "number";
+        const model = marker.model;
+        let newRotBase = marker.debugRotBase ?? 0;
+        let anchorX: number | null = null;
+        let anchorZ: number | null = null;
+        let newBaseY: number | null = null;
+        if (hasXY && room) {
+          const fallback = posMap.get(dev.id) ?? centroid(room.polygon);
+          const anchor = resolveDeviceAnchor(dev, room, fs, ts, fallback, spec);
+          anchorX = anchor.x;
+          anchorZ = anchor.z;
+          newRotBase = anchor.rot + (spec?.turn ?? 0) + (Number(dev.rotation ?? 0) * Math.PI) / 180;
+          if (spec) {
+            const tableTop = furnitureTopY(dev, fs, ts);
+            newBaseY = spec.mount === "table"
+              ? (tableTop !== undefined ? tableTop + 0.012 : 0.003)
+              : spec.mount === "floor" ? 0.003 : (spec.y ?? 0.8);
+          } else {
+            newBaseY = 0.16;
+          }
+        } else if (!hasXY) {
+          const baseRot = spec ? Number(model?.userData.baseRotY ?? 0) : 0;
+          newRotBase = baseRot + (Number(dev.rotation ?? 0) * Math.PI) / 180;
+        } else {
+          continue;
+        }
+        let changed = false;
+        if (marker.debugRotBase !== newRotBase) {
+          marker.debugRotBase = newRotBase;
+          changed = true;
+        }
+        if (hasXY && anchorX !== null && anchorZ !== null) {
+          const modelPart = marker.debugParts.find((p) => p.obj === model);
+          const oldBaseY = modelPart ? modelPart.y : (newBaseY ?? 0);
+          const deltaY = newBaseY !== null ? newBaseY - oldBaseY : 0;
+          for (const p of marker.debugParts) {
+            if (p.x !== anchorX || p.z !== anchorZ) {
+              p.x = anchorX;
+              p.z = anchorZ;
+              changed = true;
+            }
+            if (deltaY && p.followsY) {
+              p.y += deltaY;
+              changed = true;
+            }
+          }
+          if (model) {
+            model.userData.baseRotY = spec
+              ? newRotBase - (Number(dev.rotation ?? 0) * Math.PI) / 180
+              : 0;
+          }
+        }
+        if (changed) {
+          debugRegistryRef.current.get(`device:${dev.id}`)?.(dbgOff(`device:${dev.id}`));
+        }
+      }
+    };
+
+        const selectedMarkerRoom = selectedDevice
       ? markers.current.get(selectedDevice)?.roomId ?? null : null;
     for (const label of labels.current) {
       label.el.style.opacity = selectedMarkerRoom === label.roomId ? "0" : "";
@@ -1921,7 +2065,23 @@ export function Scene3D(props: Props) {
           if (current.kind === "furniture") {
             void callbacks.current.onMoveFurniture(current.id, current.lastX, current.lastY);
           } else {
-            void callbacks.current.onMoveDevice(current.id, current.lastX, current.lastY);
+            // 设备落点必须落在某个房间内；落入其他房间时同步更新归属房间
+            const targetRoom = latestRef.current.rooms.find(
+              (r) => pointInPolygon(current.lastX, current.lastY, r.polygon));
+            if (!targetRoom) {
+              for (const item of current.objects) {
+                item.obj.position.x = item.x;
+                item.obj.position.z = item.z;
+              }
+              callbacks.current.onNotice?.("设备需要放在房间内，已恢复原位", true);
+              ev.stopImmediatePropagation();
+              return;
+            }
+            if (targetRoom.id !== current.room.id) {
+              void callbacks.current.onMoveDevice(current.id, current.lastX, current.lastY, targetRoom.id);
+            } else {
+              void callbacks.current.onMoveDevice(current.id, current.lastX, current.lastY);
+            }
           }
         } else if (!commit && current.moved) {
           // pointercancel 等中断：不提交，并把画面回滚到拖拽前的位置
@@ -2103,11 +2263,17 @@ export function Scene3D(props: Props) {
       roomVisuals.current.clear();
       labels.current = [];
       debugRegistryRef.current.clear();
+      syncTransformsRef.current = null;
       if (labelsHostRef.current) labelsHostRef.current.innerHTML = "";
     };
     // 仅在房间/家具/设备身份变化时重建；状态与选中由下方 effect 更新
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomSig, deviceSig, furnitureSig, typeSig, openingSig]);
+
+  // 仅摆位/朝向变化时原地同步对象（主构建 effect 不会因这些字段重跑）
+  useEffect(() => {
+    syncTransformsRef.current?.();
+  }, [furniture, devices]);
 
   // 选中房间/设备时只更新颜色与标记，不重建相机
   useEffect(() => {
@@ -2186,12 +2352,13 @@ export function Scene3D(props: Props) {
     });
   }, [devices, timeOfDay]);
 
-  // 实时同步当前时间（独立开关，每秒跟随系统时钟刷新光照时间）
+  // 实时同步当前时间：光照按 30 秒节奏刷新（太阳高度变化很慢，避免每秒重算光照/重渲染），
+  // 时钟文本由 LiveClock 每秒独立刷新
   useEffect(() => {
     if (!liveSync) return;
     const sync = () => setTimeOfDay(currentTimeOfDay());
     sync();
-    const id = window.setInterval(sync, 1000);
+    const id = window.setInterval(sync, 30_000);
     return () => window.clearInterval(id);
   }, [liveSync]);
 
@@ -2442,7 +2609,7 @@ export function Scene3D(props: Props) {
               <input type="range" min={0} max={24} step={0.25} value={Number(timeOfDay.toFixed(2))}
                 onChange={(e) => { setLiveSync(false); setTimeOfDay(Number(e.target.value)); }}
                 aria-label="光照时间" />
-              <b>{liveSync ? formatClockSeconds(timeOfDay) : formatClock(timeOfDay)}</b>
+              <LiveClock liveSync={liveSync} timeOfDay={timeOfDay} />
               <button className="icon-btn text" onClick={() => setTimeOfDay(currentTimeOfDay())}
                 title="将光照时间设置为当前时间（仅同步一次）">同步当前</button>
               <label className="scene3d-live-sync" title="开启后光照时间每秒跟随系统当前时间刷新">

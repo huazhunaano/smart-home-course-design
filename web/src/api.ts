@@ -220,7 +220,7 @@ export const api = {
 
   addDevice: (body: { roomId: string; type: string; name?: string }) =>
     req<Device>("/api/devices", { method: "POST", body: JSON.stringify(body) }),
-  updateDevice: (id: string, body: Partial<{ name: string; roomId: string; x: number; y: number; rotation: number; free: boolean }>) =>
+  updateDevice: (id: string, body: Partial<{ name: string; roomId: string; x: number; y: number; rotation: number; free: boolean; auto: boolean }>) =>
     req<Device & { unboundFurniture?: { id: string; name: string }[] }>(
       `/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteDevice: (id: string) => req(`/api/devices/${id}`, { method: "DELETE" }),

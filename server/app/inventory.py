@@ -610,7 +610,11 @@ class InventoryService:
                 raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
             patch["roomId"] = room_id
         target_room_id = patch.get("roomId", current["roomId"])
-        if "x" in data or "y" in data:
+        if data.get("auto"):
+            # 恢复自动落位：清空手动坐标，渲染时回到按挂载方式自动归位
+            patch["x"] = None
+            patch["y"] = None
+        elif "x" in data or "y" in data:
             room = self.repo.get_room(target_room_id)
             if room is None:
                 raise DomainError("ROOM_NOT_FOUND", "房间不存在", 404)
