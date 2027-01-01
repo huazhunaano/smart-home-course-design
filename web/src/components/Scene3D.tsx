@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -74,16 +74,15 @@ const MODEL_BY_DEVICE: Record<string, string> = {
   "light.elder": "light-night",
 };
 
-// ---------- 3D 模型校准（调试模式）----------
+// ---------- 3D 模型校准（固定参数）----------
 // 仅保存“模型显示偏移”，不写入业务数据；键为 furniture:<id> / device:<id>
 type DebugOffset = { dx: number; dy: number; dz: number; rot: number };
 const DEBUG_OFFSET_ZERO: DebugOffset = { dx: 0, dy: 0, dz: 0, rot: 0 };
-const CALIBRATION_KEY = "smarthome_3d_calibration_v1";
 const CAMERA_VIEW_KEY = "smarthome_3d_cameras_v1";
 type CalibrationMap = Record<string, DebugOffset>;
 type StoredView = { position: [number, number, number]; target: [number, number, number] };
 
-// 默认模型校准参数（调试模式最终调好的值固化于此；仍可在调试面板继续微调，本机 localStorage 覆盖）
+// 内置模型校准参数（已固化的最终偏移，仅作为固定校准应用；不提供运行时调试调整）
 const DEFAULT_CALIBRATION: CalibrationMap = {
   "furniture:f1": { dx: 44, dy: 53, dz: 0, rot: 0 },
   "furniture:f4": { dx: 0, dy: 0, dz: 0, rot: 180 },
@@ -105,31 +104,6 @@ const DEFAULT_CALIBRATION: CalibrationMap = {
 function normalizeDebugOffset(raw?: Partial<DebugOffset> | null): DebugOffset {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
   return { dx: num(raw?.dx), dy: num(raw?.dy), dz: num(raw?.dz), rot: num(raw?.rot) };
-}
-function hasDebugOffset(off: DebugOffset): boolean {
-  return !!(off.dx || off.dy || off.dz || off.rot);
-}
-function readCalibration(): CalibrationMap {
-  try {
-    const raw = window.localStorage.getItem(CALIBRATION_KEY);
-    if (!raw) return { ...DEFAULT_CALIBRATION };
-    const data: unknown = JSON.parse(raw);
-    if (!data || typeof data !== "object") return {};
-    const out: CalibrationMap = {};
-    for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
-      if (!key || !value || typeof value !== "object") continue;
-      const raw = value as Partial<DebugOffset>;
-      // 保留显式的 0 值覆盖（用于将某个内置默认校准重置为 0）
-      if (!(["dx", "dy", "dz", "rot"] as const).some((k) => typeof raw[k] === "number" && Number.isFinite(raw[k]))) continue;
-      out[key] = normalizeDebugOffset(raw);
-    }
-    return { ...DEFAULT_CALIBRATION, ...out };
-  } catch {
-    return { ...DEFAULT_CALIBRATION };
-  }
-}
-function saveCalibration(map: CalibrationMap) {
-  try { window.localStorage.setItem(CALIBRATION_KEY, JSON.stringify(map)); } catch { /* 存储不可用时仅本次生效 */ }
 }
 function readStoredViews(): Record<string, StoredView> {
   try {
@@ -528,7 +502,7 @@ type Marker = {
   halo: THREE.Mesh;
   roomId: string;
   model?: THREE.Group;
-  /** 校准/原地同步用的基准位置（不含调试偏移） */
+  /** 校准/原地同步用的基准位置（不含校准偏移） */
   debugParts?: DebugPart[];
   debugRotBase?: number;
 };
@@ -788,15 +762,8 @@ export function Scene3D(props: Props) {
   const [liveSync, setLiveSync] = useState(true);
   const timeRef = useRef(timeOfDay);
   timeRef.current = timeOfDay;
-  // 调试模式：模型显示偏移校准（仅保存在本机 localStorage，不写业务数据）
-  const [debugMode, setDebugMode] = useState(false);
-  const [debugStep, setDebugStep] = useState(1);
-  const [calibration, setCalibration] = useState<CalibrationMap>(() => readCalibration());
-  const [copyTip, setCopyTip] = useState("");
-  const calibrationRef = useRef(calibration);
-  calibrationRef.current = calibration;
-  const debugModeRef = useRef(debugMode);
-  debugModeRef.current = debugMode;
+  // 内置模型校准（固定参数）
+  const calibrationRef = useRef<CalibrationMap>(DEFAULT_CALIBRATION);
   const debugRegistryRef = useRef(new Map<string, (off: DebugOffset) => void>());
   const syncTransformsRef = useRef<(() => void) | null>(null);
   const lastBuiltFloorRef = useRef<string | null>(null);
@@ -821,33 +788,6 @@ export function Scene3D(props: Props) {
     onMoveDevice: props.onMoveDevice,
     onNotice: props.onNotice,
   };
-
-  // 校准偏移的统一提交：内存基线 + localStorage + 实时应用（无需重建场景）
-  const setOffsetFor = useCallback((key: string, next: DebugOffset) => {
-    const clean = normalizeDebugOffset(next);
-    const map: CalibrationMap = { ...calibrationRef.current };
-    // 零值也要显式保存，才能覆盖内置默认校准
-    map[key] = clean;
-    calibrationRef.current = map;
-    saveCalibration(map);
-    setCalibration(map);
-    debugRegistryRef.current.get(key)?.(clean);
-  }, []);
-
-  const resetOffsets = useCallback((key?: string) => {
-    if (key) {
-      setOffsetFor(key, DEBUG_OFFSET_ZERO);
-      return;
-    }
-    // 全部重置：把所有默认校准与已调整对象显式归零，刷新后仍保持为 0
-    const zeroMap: CalibrationMap = {};
-    const keys = new Set([...Object.keys(DEFAULT_CALIBRATION), ...Object.keys(calibrationRef.current)]);
-    for (const k of keys) zeroMap[k] = { dx: 0, dy: 0, dz: 0, rot: 0 };
-    calibrationRef.current = zeroMap;
-    saveCalibration(zeroMap);
-    setCalibration(zeroMap);
-    for (const apply of debugRegistryRef.current.values()) apply(DEBUG_OFFSET_ZERO);
-  }, [setOffsetFor]);
 
   const roomSig = rooms.map((r) =>
     `${r.id}:${r.name}:${r.polygon.map((p) => p.join(",")).join(";")}:` +
@@ -1910,8 +1850,6 @@ export function Scene3D(props: Props) {
       const deviceId = hit.userData.deviceId ? String(hit.userData.deviceId) : null;
       const furnitureId = hit.userData.furnitureId ? String(hit.userData.furnitureId) : null;
       if (!deviceId && !furnitureId) return;
-      // 调试模式下只做选择与相机操作，不拖动模型（避免误改业务坐标）
-      if (debugModeRef.current) return;
       const startPoint = groundPoint(ev);
       if (!startPoint) return;
       if (deviceId) {
@@ -2292,89 +2230,6 @@ export function Scene3D(props: Props) {
       ? Number(selectedDeviceData.rotation ?? 0)
       : 0;
   const displayAngle = normalizeAngle(draftAngle ?? persistedAngle);
-  const debugKey = selectedFurniture
-    ? `furniture:${selectedFurniture}`
-    : selectedDevice ? `device:${selectedDevice}` : null;
-  const debugName = selectedFurnitureData?.name ?? selectedDeviceData?.name ?? "";
-  const debugNoModel = !!selectedDeviceData && !canRender(selectedDeviceData);
-  const debugOffset = debugKey ? calibration[debugKey] ?? DEBUG_OFFSET_ZERO : DEBUG_OFFSET_ZERO;
-
-  const nudgeDebug = (field: keyof DebugOffset, delta: number) => {
-    if (!debugKey) return;
-    const cur = calibrationRef.current[debugKey] ?? DEBUG_OFFSET_ZERO;
-    setOffsetFor(debugKey, { ...cur, [field]: cur[field] + delta });
-  };
-  const setDebugValue = (field: keyof DebugOffset, value: number) => {
-    if (!debugKey || !Number.isFinite(value)) return;
-    const cur = calibrationRef.current[debugKey] ?? DEBUG_OFFSET_ZERO;
-    setOffsetFor(debugKey, { ...cur, [field]: value });
-  };
-  const handleCopyCalibration = async () => {
-    const effective = Object.fromEntries(
-      Object.entries(calibrationRef.current).filter(([, off]) => hasDebugOffset(off)));
-    const text = JSON.stringify(effective, null, 2);
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        throw new Error("clipboard unavailable");
-      }
-      setCopyTip("已复制配置 JSON");
-    } catch {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        const ok = document.execCommand("copy");
-        document.body.removeChild(ta);
-        if (ok) setCopyTip("已复制配置 JSON");
-        else throw new Error("execCommand failed");
-      } catch {
-        console.info("[3D 校准配置]", text);
-        setCopyTip("无法写入剪贴板，已输出到控制台");
-      }
-    }
-    window.setTimeout(() => setCopyTip(""), 2400);
-  };
-
-  // 调试模式键盘微调：方向键 X/Y、[ ] 高度、, . 旋转；Esc 退出调试
-  useEffect(() => {
-    if (!debugMode) return;
-    const onKey = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" || target.isContentEditable)) return;
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setDebugMode(false);
-        return;
-      }
-      if (!debugKey) return;
-      const step = debugStep * (ev.shiftKey ? 5 : 1);
-      let field: keyof DebugOffset | null = null;
-      let delta = 0;
-      if (ev.key === "ArrowLeft") { field = "dx"; delta = -step; }
-      else if (ev.key === "ArrowRight") { field = "dx"; delta = step; }
-      else if (ev.key === "ArrowUp") { field = "dy"; delta = -step; }
-      else if (ev.key === "ArrowDown") { field = "dy"; delta = step; }
-      else if (ev.key === "[") { field = "dz"; delta = -step; }
-      else if (ev.key === "]") { field = "dz"; delta = step; }
-      else if (ev.key === ",") { field = "rot"; delta = -step; }
-      else if (ev.key === ".") { field = "rot"; delta = step; }
-      if (!field) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const cur = calibrationRef.current[debugKey] ?? DEBUG_OFFSET_ZERO;
-      setOffsetFor(debugKey, { ...cur, [field]: cur[field] + delta });
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [debugMode, debugKey, debugStep, setOffsetFor]);
-
   useEffect(() => {
     setDraftAngle(null);
   }, [selectedFurniture, selectedDevice]);
@@ -2432,7 +2287,6 @@ export function Scene3D(props: Props) {
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (debugMode) return;
       const target = ev.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" || target.isContentEditable)) return;
@@ -2465,7 +2319,7 @@ export function Scene3D(props: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedFurniture, selectedDevice, furniture, devices, rooms, types, debugMode,
+  }, [selectedFurniture, selectedDevice, furniture, devices, rooms, types,
       props.onRotateFurniture, props.onRotateDevice, props.onNotice]);
 
   return (
@@ -2513,7 +2367,7 @@ export function Scene3D(props: Props) {
                 <div><span>数据传感器</span><b>{devices.length - renderable} 个</b></div>
               </div>
             )}
-            <p className="scene3d-tip">拖动空白旋转视角 · 拖动设备或家具移动 · 选中后 Q/E 每次转 5°（Shift 转 1°）· 右上角「调试」可微调模型偏移 · Esc 退出</p>
+            <p className="scene3d-tip">拖动空白旋转视角 · 拖动设备或家具移动 · 选中后 Q/E 每次转 5°（Shift 转 1°）· Esc 退出</p>
             <div className="scene3d-time-row" title="光照时间会实时影响太阳、天空和阴影">
               <span>光照时间</span>
               <input type="range" min={0} max={24} step={0.25} value={Number(timeOfDay.toFixed(2))}
@@ -2537,76 +2391,9 @@ export function Scene3D(props: Props) {
         <button className="icon-btn text" onClick={() => presetRef.current?.("top")}
           title="切换到正俯视角">俯视</button>
         <button className="icon-btn text" onClick={() => resetRef.current()}>环视复位</button>
-        <button type="button" className={debugMode ? "icon-btn text active" : "icon-btn text"}
-          aria-pressed={debugMode}
-          title="调试模式：选中设备或家具后微调其模型显示偏移（仅保存在本机浏览器）"
-          onClick={() => setDebugMode((v) => !v)}>{debugMode ? "退出调试" : "调试"}</button>
         <button className="icon-btn text" onClick={onExit}>退出 3D</button>
       </div>
-      {debugMode && (
-        <div className="scene3d-debug" role="region" aria-label="3D 模型调试校准">
-          <div className="dbg-head">
-            <b>调试模式 · 模型校准</b>
-            <span className="dbg-sub">仅本机保存 · Esc 退出</span>
-          </div>
-          {debugKey ? (
-            debugNoModel ? (
-              <p className="dbg-hint">「{debugName}」只提供数据，没有 3D 模型可校准；请选择设备或家具。</p>
-            ) : (
-              <>
-                <p className="dbg-target" title={debugKey}>
-                  当前对象：{debugName} <code>{debugKey}</code>
-                </p>
-                <div className="dbg-steps" role="group" aria-label="调整步长">
-                  <span>步长</span>
-                  {[0.5, 1, 5, 10].map((v) => (
-                    <button key={v} type="button"
-                      className={debugStep === v ? "dbg-chip active" : "dbg-chip"}
-                      aria-pressed={debugStep === v}
-                      onClick={() => setDebugStep(v)}>{v}</button>
-                  ))}
-                  <span className="dbg-unit">cm / °</span>
-                </div>
-                {([
-                  ["dx", "X 水平", "向东为正（平面图 X 轴）"],
-                  ["dy", "Y 水平", "向南为正（平面图 Y 轴）"],
-                  ["dz", "Z 高度", "向上为正"],
-                  ["rot", "旋转", "顺时针为正（度）"],
-                ] as [keyof DebugOffset, string, string][]).map(([field, label, hint]) => (
-                  <div className="dbg-row" key={field}>
-                    <span className="dbg-label" title={hint}>{label}</span>
-                    <button type="button" className="dbg-btn" aria-label={`${label} 减少`}
-                      onClick={() => nudgeDebug(field, -debugStep)}>−</button>
-                    <input className="dbg-num" type="number" step={debugStep}
-                      value={Number(debugOffset[field].toFixed(2))}
-                      aria-label={`${label} 偏移`}
-                      onChange={(e) => setDebugValue(field, Number(e.target.value))} />
-                    <button type="button" className="dbg-btn" aria-label={`${label} 增加`}
-                      onClick={() => nudgeDebug(field, debugStep)}>+</button>
-                    <span className="dbg-unit">{field === "rot" ? "°" : "cm"}</span>
-                  </div>
-                ))}
-                <p className="dbg-hint">
-                  方向键调整 X/Y · [ ] 调整高度 · , . 调整旋转（按住 Shift 为 5 倍步长）；
-                  调试模式下模型拖动已禁用，可在空白处拖动旋转视角。
-                </p>
-                <div className="dbg-actions">
-                  <button type="button" className="btn small ghost" onClick={() => resetOffsets(debugKey)}>重置此对象</button>
-                  <button type="button" className="btn small ghost" onClick={() => resetOffsets()}>全部重置</button>
-                  <button type="button" className="btn small ghost" onClick={() => void handleCopyCalibration()}>复制配置</button>
-                  {copyTip && <span className="dbg-tip" role="status">{copyTip}</span>}
-                </div>
-              </>
-            )
-          ) : (
-            <p className="dbg-hint">
-              在 3D 场景中点击设备或家具选中后，用面板按钮 / 方向键微调它的模型显示位置与朝向；
-              偏移只影响本机显示，不改变房间、设备与家具的业务坐标。
-            </p>
-          )}
-        </div>
-      )}
-      {canRotate && !debugMode && (
+      {canRotate && (
         <div className="scene3d-rotate" role="group" aria-label="旋转选中对象">
           <button className="icon-btn text" onClick={() => rotateSelected(-5)}
             title="逆时针 5°（Shift+Q 为 1°）">↺ −5°</button>
