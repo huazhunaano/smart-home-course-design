@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { DeviceType, FurnitureType, Room } from "../types";
 import { DeviceIcon } from "./icons";
 import { FurnitureTypeThumb } from "./FurnitureTypeThumb";
+import { FURNITURE_DRAG_TYPE } from "../layout";
 
 type Category = "all" | "furniture" | "device";
 
@@ -13,6 +14,8 @@ type Props = {
   onClose: () => void;
   onAddFurniture: (typeId: string, roomId: string) => Promise<void>;
   onAddDevice: (type: string, name: string, roomId: string) => Promise<void>;
+  /** 拖拽家具卡片时关闭弹窗，让平面图露出来作为落点 */
+  onDragFurnitureStart?: (typeId: string) => void;
 };
 
 export function AddDialog(props: Props) {
@@ -53,7 +56,7 @@ export function AddDialog(props: Props) {
         <header className="modal-head">
           <div>
             <h2>添加到房间</h2>
-            <p>支持添加家具与设备，选择分类后点选即可加入当前空间</p>
+            <p>家具可直接拖到平面图指定位置，或点击添加到房间中心；设备点选后添加</p>
           </div>
           <button className="icon-btn text" onClick={onClose}>关闭</button>
         </header>
@@ -92,11 +95,20 @@ export function AddDialog(props: Props) {
               <div className="add-grid">
                 {furnitureTypes.map((type) => (
                   <button key={type.id} className="add-card" disabled={!roomId || busy}
+                    draggable={!!roomId && !busy}
+                    title="拖到平面图指定位置，或点击添加到房间中心"
+                    onDragStart={(e) => {
+                      if (!roomId) return;
+                      e.dataTransfer.setData(FURNITURE_DRAG_TYPE, type.id);
+                      e.dataTransfer.effectAllowed = "copy";
+                      // 延后一帧关闭弹窗，保证浏览器已捕获拖拽图像
+                      window.setTimeout(() => props.onDragFurnitureStart?.(type.id), 0);
+                    }}
                     onClick={() => void addFurniture(type.id)}>
-                    <FurnitureTypeThumb typeId={type.id} size={38} />
+                    <FurnitureTypeThumb icon={type.icon ?? type.id} typeId={type.id} size={38} />
                     <span className="add-card-name">{type.name}</span>
                     <span className="add-card-meta">{type.w} × {type.h} cm</span>
-                    <span className="add-card-action">添加</span>
+                    <span className="add-card-action">拖拽 / 添加</span>
                   </button>
                 ))}
               </div>
@@ -114,7 +126,7 @@ export function AddDialog(props: Props) {
                   <button key={type.type}
                     className={deviceType === type.type ? "add-card device selected" : "add-card device"}
                     onClick={() => setDeviceType(type.type)}>
-                    <span className="add-device-icon"><DeviceIcon type={type.type} size={22} /></span>
+                    <span className="add-device-icon"><DeviceIcon type={type.type} icon={type.icon} size={22} /></span>
                     <span className="add-card-name">{type.name}</span>
                   </button>
                 ))}

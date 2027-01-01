@@ -2,6 +2,19 @@ import { useMemo, useState } from "react";
 import { api } from "../api";
 import type { Device, DeviceType, Floor, Furniture, FurnitureType, Room } from "../types";
 import { FurnitureTypeThumb } from "./FurnitureTypeThumb";
+import { confirmAction } from "./ConfirmDialog";
+
+const ICON_OPTIONS: { key: string; label: string }[] = [
+  { key: "generic", label: "通用矩形" },
+  { key: "sofa", label: "沙发" },
+  { key: "bed_double", label: "双人床" },
+  { key: "bed_single", label: "单人床" },
+  { key: "wardrobe", label: "衣柜" },
+  { key: "dining_table", label: "餐桌" },
+  { key: "tv_cabinet", label: "电视柜" },
+  { key: "desk", label: "桌/台" },
+  { key: "nightstand", label: "床头柜" },
+];
 
 type Props = {
   rooms: Room[];
@@ -36,6 +49,7 @@ export function ManageDialog(props: Props) {
   const [typeName, setTypeName] = useState("");
   const [typeW, setTypeW] = useState(120);
   const [typeH, setTypeH] = useState(60);
+  const [typeIcon, setTypeIcon] = useState("generic");
   const [csvKind, setCsvKind] = useState<"furniture" | "devices">("furniture");
 
   const roomMap = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
@@ -100,9 +114,15 @@ export function ManageDialog(props: Props) {
     run(() => api.updateRoom(room.id, { name }), `已重命名为「${name}」`);
   };
 
-  const removeRoom = (room: Room) => {
-    if (!window.confirm(`删除房间「${room.name}」？房间内不能有设备或家具。`)) return;
-    run(() => api.deleteRoom(room.id), `已删除房间「${room.name}」`);
+  const removeRoom = async (room: Room) => {
+    const ok = await confirmAction({
+      title: "删除房间",
+      message: `删除房间「${room.name}」？房间内不能有设备或家具。`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    await run(() => api.deleteRoom(room.id), `已删除房间「${room.name}」`);
   };
 
   const addDevice = async () => {
@@ -139,9 +159,15 @@ export function ManageDialog(props: Props) {
     }
   };
 
-  const removeDevice = (device: Device) => {
-    if (!window.confirm(`删除设备「${device.name}」？其状态历史会一并删除。`)) return;
-    run(() => api.deleteDevice(device.id), `已删除设备「${device.name}」`);
+  const removeDevice = async (device: Device) => {
+    const ok = await confirmAction({
+      title: "删除设备",
+      message: `删除设备「${device.name}」？其状态历史会一并删除。`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    await run(() => api.deleteDevice(device.id), `已删除设备「${device.name}」`);
   };
 
   const addFurnitureType = async () => {
@@ -155,7 +181,7 @@ export function ManageDialog(props: Props) {
       return;
     }
     await run(
-      () => api.addFurnitureType({ name, w: Math.round(typeW), h: Math.round(typeH) }),
+      () => api.addFurnitureType({ name, w: Math.round(typeW), h: Math.round(typeH), icon: typeIcon }),
       `已新增家具类型「${name}」`
     );
     setTypeName("");
@@ -176,9 +202,20 @@ export function ManageDialog(props: Props) {
     );
   };
 
-  const removeFurnitureType = (item: FurnitureType) => {
-    if (!window.confirm(`删除家具类型「${item.name}」？`)) return;
-    run(() => api.deleteFurnitureType(item.id), `已删除类型「${item.name}」`);
+  const changeFurnitureTypeIcon = (item: FurnitureType, icon: string) => {
+    if (icon === item.icon) return;
+    run(() => api.updateFurnitureType(item.id, { icon }), `已更新「${item.name}」图标`);
+  };
+
+  const removeFurnitureType = async (item: FurnitureType) => {
+    const ok = await confirmAction({
+      title: "删除家具类型",
+      message: `删除家具类型「${item.name}」？`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    await run(() => api.deleteFurnitureType(item.id), `已删除类型「${item.name}」`);
   };
 
   const describeError = (e: any) => {
@@ -208,7 +245,13 @@ export function ManageDialog(props: Props) {
   const importJson = async (file: File) => {
     try {
       const data = JSON.parse(await file.text());
-      if (!window.confirm("导入会按 ID 覆盖现有房间、设备、家具与类型，是否继续？")) return;
+      const ok = await confirmAction({
+        title: "导入 JSON 快照",
+        message: "导入会按 ID 覆盖现有房间、设备、家具与类型，是否继续？",
+        confirmText: "覆盖导入",
+        danger: true,
+      });
+      if (!ok) return;
       const counts = await api.importSnapshot(data);
       await onChanged();
       notify(`导入完成：房间 ${counts.rooms ?? 0}、设备 ${counts.devices ?? 0}、家具 ${counts.furniture ?? 0}`);
@@ -300,7 +343,7 @@ export function ManageDialog(props: Props) {
                       <span className="manage-id">{room.id}</span>
                       <input defaultValue={room.name} onBlur={(e) => renameRoom(room, e.target.value)} />
                       <span className="manage-meta">{deviceCount} 台设备 · {furnitureCount} 件家具</span>
-                      <button className="btn small danger" disabled={busy} onClick={() => removeRoom(room)}>删除</button>
+                      <button className="btn small danger" disabled={busy} onClick={() => void removeRoom(room)}>删除</button>
                     </div>
                   );
                 })}
@@ -351,7 +394,7 @@ export function ManageDialog(props: Props) {
                       {rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                     </select>
                     <span className="manage-meta">{typeMap.get(device.type)?.name ?? device.type}</span>
-                    <button className="btn small danger" disabled={busy} onClick={() => removeDevice(device)}>删除</button>
+                    <button className="btn small danger" disabled={busy} onClick={() => void removeDevice(device)}>删除</button>
                   </div>
                 ))}
               </div>
@@ -367,7 +410,7 @@ export function ManageDialog(props: Props) {
                 <label className="btn file-btn">
                   导入 JSON
                   <input type="file" accept=".json,application/json"
-                    onChange={(e) => e.target.files?.[0] && importJson(e.target.files[0])} />
+                    onChange={(e) => e.target.files?.[0] && void importJson(e.target.files[0])} />
                 </label>
               </div>
 
@@ -409,15 +452,33 @@ export function ManageDialog(props: Props) {
                   深
                   <input type="number" value={typeH} onChange={(e) => setTypeH(Number(e.target.value))} />
                 </label>
+                <label>
+                  示意图
+                  <select value={typeIcon} onChange={(e) => setTypeIcon(e.target.value)}>
+                    {ICON_OPTIONS.map((item) => (
+                      <option key={item.key} value={item.key}>{item.label}</option>
+                    ))}
+                  </select>
+                </label>
                 <button className="btn" disabled={busy} onClick={addFurnitureType}>新增类型</button>
               </div>
-              <p className="hint">尺寸单位为厘米，范围 10–600；仍被家具引用的类型不能删除。</p>
+              <p className="hint">
+                尺寸单位为厘米，范围 10–600；示意图标识决定 2D 俯视图与 3D 沙盘样式，未知标识回退通用矩形；
+                仍被家具引用的类型不能删除。
+              </p>
 
               <div className="manage-list">
                 {furnitureTypes.map((item) => (
                   <div className="manage-row" key={item.id}>
-                    <FurnitureTypeThumb typeId={item.id} size={24} />
+                    <FurnitureTypeThumb icon={item.icon} typeId={item.id} size={24} />
                     <span className="manage-id">{item.id}</span>
+                    <select className="icon-select" value={ICON_OPTIONS.some((x) => x.key === item.icon) ? item.icon : "generic"}
+                      aria-label={`${item.name} 示意图`}
+                      onChange={(e) => changeFurnitureTypeIcon(item, e.target.value)}>
+                      {ICON_OPTIONS.map((opt) => (
+                        <option key={opt.key} value={opt.key}>{opt.label}</option>
+                      ))}
+                    </select>
                     <input defaultValue={item.name} onBlur={(e) => renameFurnitureType(item, e.target.value)} />
                     <input className="num" type="number" defaultValue={item.w}
                       onBlur={(e) => resizeFurnitureType(item, "w", e.target.value)} />
@@ -426,7 +487,7 @@ export function ManageDialog(props: Props) {
                     <span className="manage-meta">{usage.get(item.id) ?? 0} 件使用中</span>
                     <button className="btn small danger" disabled={busy || (usage.get(item.id) ?? 0) > 0}
                       title={(usage.get(item.id) ?? 0) > 0 ? "仍被家具引用，不能删除" : "删除类型"}
-                      onClick={() => removeFurnitureType(item)}>删除</button>
+                      onClick={() => void removeFurnitureType(item)}>删除</button>
                   </div>
                 ))}
               </div>

@@ -115,7 +115,12 @@ async def lifespan(_: FastAPI):
                     await asyncio.sleep(max(5, seconds))
                 except asyncio.CancelledError:
                     raise
-                except Exception:
+                except Exception as exc:
+                    try:
+                        repo.add_maintenance_log(
+                            "sampler.error", {"error": f"{type(exc).__name__}: {exc}"[:500]})
+                    except Exception:
+                        pass
                     await asyncio.sleep(30)
 
         task = asyncio.create_task(sampler())
@@ -231,12 +236,14 @@ class FurnitureTypeIn(BaseModel):
     w: int
     h: int
     id: str | None = None
+    icon: str | None = None
 
 
 class FurnitureTypePatch(BaseModel):
     name: str | None = None
     w: int | None = None
     h: int | None = None
+    icon: str | None = None
 
 
 class FurnitureIn(BaseModel):
@@ -252,6 +259,11 @@ class FurnitureIn(BaseModel):
 class LoginIn(BaseModel):
     username: str = auth.DEFAULT_USERNAME
     password: str
+
+
+class PasswordChangeIn(BaseModel):
+    oldPassword: str
+    newPassword: str
 
 
 class CsvImportIn(BaseModel):
@@ -291,21 +303,37 @@ def _cors_origins() -> list[str]:
             for port in (5173, 5174)]
 
 
-app = FastAPI(title="SmartHome API", version="1.2", lifespan=lifespan)
-PUBLIC_WRITE_PATHS = {"/api/auth/login"}
+app = FastAPI(title="SmartHome API", version="1.3")
+# 仅登录、鉴权状态与健康检查对外公开；其余接口（含只读 GET）都要求有效令牌。
+PUBLIC_PATHS = {"/api/auth/login", "/api/auth/status", "/api/health"}
+
+
+def _token_username(request: Request) -> str | None:
+    """校验 Bearer 令牌并核对账号是否存在、令牌版本是否仍有效（改密后旧令牌失效）。"""
+    token = request.headers.get("authorization", "").partition(" ")[2].strip()
+    payload = auth.verify_token(token)
+    if not payload:
+        return None
+    username = payload.get("sub")
+    if not isinstance(username, str) or not username:
+        return None
+    user = repo.get_user(username)
+    if user is None:
+        return None
+    if int(user.get("token_version") or 1) != int(payload.get("ver", 0)):
+        return None
+    return username
 
 
 @app.middleware("http")
 async def auth_guard(request: Request, call_next):
     if auth.auth_required():
-        token = request.headers.get("authorization", "").partition(" ")[2].strip()
-        payload = auth.verify_token(token)
-        request.state.username = payload.get("sub") if payload else None
-        if (request.method not in ("GET", "HEAD", "OPTIONS")
-                and request.url.path not in PUBLIC_WRITE_PATHS
-                and payload is None):
+        request.state.username = _token_username(request)
+        path = request.url.path
+        if (path.startswith("/api/") and path not in PUBLIC_PATHS
+                and request.method != "OPTIONS" and request.state.username is None):
             return JSONResponse(status_code=401, content={
-                "detail": {"error": "UNAUTHORIZED", "message": "请先登录后再执行写操作"}})
+                "detail": {"error": "UNAUTHORIZED", "message": "请先登录后再访问"}})
     return await call_next(request)
 
 
@@ -333,15 +361,24 @@ def auth_status():
 
 
 @app.post("/api/auth/login")
-def auth_login(body: LoginIn):
+def auth_login(request: Request, body: LoginIn):
     if not auth.auth_required():
         return {"required": False, "token": None, "expiresAt": None}
     if repo.user_count() == 0:
         raise DomainError("AUTH_NOT_CONFIGURED", "服务端尚未创建登录账号", 503)
-    user = repo.get_user(body.username.strip())
+    username = body.username.strip()
+    host = request.client.host if request.client else "-"
+    throttle_key = f"{host}|{username}"
+    retry_after = auth.login_retry_after(throttle_key)
+    if retry_after:
+        raise DomainError("AUTH_LOCKED", f"登录失败次数过多，请 {retry_after} 秒后再试", 429)
+    user = repo.get_user(username)
     if not user or not auth.verify_password_hash(user["password_hash"], body.password):
+        auth.record_login_failure(throttle_key)
         raise DomainError("AUTH_FAILED", "账号或密码错误", 401)
-    token, expires_at = auth.create_token(sub=user["username"])
+    auth.clear_login_failures(throttle_key)
+    token, expires_at = auth.create_token(sub=user["username"],
+                                          ver=int(user.get("token_version") or 1))
     return {"required": True, "token": token, "expiresAt": expires_at,
             "username": user["username"], "displayName": user.get("display_name") or user["username"],
             "role": user.get("role") or "user"}
@@ -352,8 +389,33 @@ def auth_me(request: Request):
     user = _auth_user(request)
     if user is None:
         raise HTTPException(401, "UNAUTHORIZED")
+    using_default = auth.verify_password_hash(user.get("password_hash"), auth.DEFAULT_PASSWORD)
     return {"username": user["username"], "displayName": user.get("display_name") or user["username"],
-            "role": user.get("role") or "user", "authRequired": auth.auth_required()}
+            "role": user.get("role") or "user", "authRequired": auth.auth_required(),
+            "usingDefaultPassword": bool(using_default)}
+
+
+@app.post("/api/auth/change-password")
+def auth_change_password(request: Request, body: PasswordChangeIn):
+    if not auth.auth_required():
+        raise DomainError("AUTH_NOT_REQUIRED", "当前未启用登录鉴权，无需修改密码", 400)
+    username = getattr(request.state, "username", None)
+    if not username:
+        raise DomainError("UNAUTHORIZED", "请先登录", 401)
+    user = repo.get_user(username)
+    if user is None:
+        raise DomainError("USER_NOT_FOUND", "账号不存在", 404)
+    if not auth.verify_password_hash(user["password_hash"], body.oldPassword):
+        raise DomainError("AUTH_FAILED", "原密码不正确", 400)
+    if body.newPassword == body.oldPassword:
+        raise DomainError("WEAK_PASSWORD", "新密码不能与原密码相同", 400)
+    problem = auth.validate_password(body.newPassword, username)
+    if problem:
+        raise DomainError("WEAK_PASSWORD", problem, 400)
+    repo.update_password(username, auth.hash_password(body.newPassword))
+    _audit(request, "auth.change_password", "user", target_id=username, target_name=username,
+           detail={"username": username})
+    return {"ok": True, "relogin": True}
 
 
 # ---------- 房间与墙体 ----------
@@ -745,6 +807,12 @@ def config_audit(request: Request, limit: int = 20):
     return repo.config_audit(min(max(limit, 1), 200))
 
 
+@app.get("/api/maintenance/logs")
+def maintenance_logs(request: Request, limit: int = 20):
+    require_admin(request)
+    return repo.maintenance_logs(min(max(limit, 1), 200))
+
+
 @app.get("/api/audit/logs")
 def audit_logs(request: Request, limit: int = 100, offset: int = 0,
                action: str | None = None, actor: str | None = None,
@@ -1086,13 +1154,21 @@ async def import_csv(request: Request, body: CsvImportIn):
 
 @app.websocket("/ws/state")
 async def ws_state(ws: WebSocket):
+    await ws.accept()
     if auth.auth_required():
-        token = ws.query_params.get("token", "")
-        if not auth.is_authorized(f"Bearer {token}"):
-            await ws.accept()
+        # 令牌放首帧而不是 URL 查询串，避免进入访问日志与浏览器历史。
+        try:
+            frame = await asyncio.wait_for(ws.receive_json(), timeout=5)
+        except Exception:
             await ws.close(code=1008)
             return
-    await ws.accept()
+        token = frame.get("token") if isinstance(frame, dict) and frame.get("type") == "auth" else None
+        payload = auth.verify_token(token if isinstance(token, str) else "")
+        user = repo.get_user(payload["sub"]) if payload and isinstance(payload.get("sub"), str) else None
+        if (not payload or user is None
+                or int(user.get("token_version") or 1) != int(payload.get("ver", 0))):
+            await ws.close(code=1008)
+            return
     async with _clients_lock:
         _clients.add(ws)
     try:

@@ -1,0 +1,123 @@
+# -*- coding: utf-8 -*-
+"""F2 类型元数据、可靠性与运维接口测试。"""
+import sqlite3
+
+from app import auth
+
+
+def test_furniture_type_icon_roundtrip(client):
+    types = client.get("/api/furniture-types").json()
+    assert all(t["icon"] for t in types)
+    assert next(t for t in types if t["id"] == "sofa")["icon"] == "sofa"
+
+    created = client.post("/api/furniture-types", json={
+        "name": "书柜", "w": 100, "h": 35, "icon": "desk"})
+    assert created.status_code == 201
+    body = created.json()
+    assert body["icon"] == "desk"
+    type_id = body["id"]
+
+    patched = client.patch(f"/api/furniture-types/{type_id}", json={"icon": "wardrobe"})
+    assert patched.status_code == 200 and patched.json()["icon"] == "wardrobe"
+
+    bad = client.patch(f"/api/furniture-types/{type_id}", json={"icon": "Bad Icon!"})
+    assert bad.status_code == 400 and bad.json()["detail"]["error"] == "INVALID_ICON"
+
+    default = client.post("/api/furniture-types", json={"name": "临时类型", "w": 60, "h": 60})
+    assert default.status_code == 201 and default.json()["icon"] == "generic"
+    client.delete(f"/api/furniture-types/{default.json()['id']}")
+    client.delete(f"/api/furniture-types/{type_id}")
+
+
+def test_device_types_expose_icon_and_model(client):
+    types = client.get("/api/device-types").json()
+    by_type = {t["type"]: t for t in types}
+    assert by_type["ac"]["icon"] == "ac" and by_type["ac"]["model"] == "ac"
+    assert by_type["thsensor"]["icon"] == "thsensor" and by_type["thsensor"]["model"] is None
+    assert all("icon" in t and "model" in t for t in types)
+
+    devices = client.get("/api/devices").json()
+    light = next(d for d in devices if d["type"] == "light")
+    assert light["icon"] == "light" and light["model"] == "light-ceiling"
+
+
+def test_snapshot_keeps_furniture_type_icon(client):
+    snapshot = client.get("/api/export").json()
+    sofa = next(t for t in snapshot["furnitureTypes"] if t["id"] == "sofa")
+    assert sofa["icon"] == "sofa"
+
+    payload = {"furnitureTypes": [{"id": "sofa", "name": "沙发", "w": 220, "h": 90,
+                                   "icon": "sofa"}]}
+    res = client.post("/api/import", json=payload)
+    assert res.status_code == 200
+
+    invalid = {"furnitureTypes": [{"id": "sofa", "name": "沙发", "w": 220, "h": 90,
+                                   "icon": "非法 图标"}]}
+    bad = client.post("/api/import", json=invalid)
+    assert bad.status_code == 400
+    assert bad.json()["detail"]["details"][0]["field"] == "icon"
+
+
+def test_sqlite_backup_is_consistent(client, tmp_path):
+    from app import main as app_main
+    dest = tmp_path / "backup" / "snapshot.db"
+    out = app_main.repo.backup_to(str(dest))
+    assert out == dest and dest.exists()
+    conn = sqlite3.connect(str(dest))
+    try:
+        rooms = conn.execute("SELECT COUNT(*) FROM rooms").fetchone()[0]
+        devices = conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
+    finally:
+        conn.close()
+    assert rooms >= 9 and devices >= 40
+
+
+def test_maintenance_logs_are_exposed(client):
+    from app import main as app_main
+    app_main.repo.add_maintenance_log("test.probe", {"ok": True})
+    rows = client.get("/api/maintenance/logs", params={"limit": 5}).json()
+    assert rows and rows[0]["action"] == "test.probe"
+
+
+def test_change_password_requires_auth_enabled(client):
+    res = client.post("/api/auth/change-password", json={
+        "oldPassword": auth.DEFAULT_PASSWORD, "newPassword": "StrongPass2026"})
+    assert res.status_code == 400 and res.json()["detail"]["error"] == "AUTH_NOT_REQUIRED"
+
+
+def test_new_device_type_only_needs_catalog_registration(client, monkeypatch):
+    """扩展性：新增设备类型只需在目录登记能力，不修改控制层与前端代码。"""
+    from app import catalog
+
+    monkeypatch.setitem(catalog.TYPE_CAPS, "airmonitor", ["power"])
+    monkeypatch.setitem(catalog.TYPE_NAMES, "airmonitor", "空气监测仪")
+    monkeypatch.setitem(catalog.INITIAL_STATE, "airmonitor", {"power": False})
+
+    types = client.get("/api/device-types").json()
+    meta = next(t for t in types if t["type"] == "airmonitor")
+    assert meta["name"] == "空气监测仪" and meta["icon"] == "generic" and meta["model"] is None
+
+    created = client.post("/api/devices", json={"roomId": "R2", "type": "airmonitor"})
+    assert created.status_code == 201
+    device = created.json()
+    assert device["icon"] == "generic" and device["model"] is None
+
+    res = client.post(f"/api/devices/{device['id']}/commands",
+                      json={"capability": "power", "value": True})
+    assert res.status_code == 200 and res.json()["ok"] is True
+    assert res.json()["state"]["power"] is True
+
+    invalid = client.post(f"/api/devices/{device['id']}/commands",
+                          json={"capability": "brightness", "value": 50})
+    assert invalid.status_code == 400
+    assert client.delete(f"/api/devices/{device['id']}").status_code == 200
+
+
+def test_password_policy():
+    assert auth.validate_password("short") is not None
+    assert auth.validate_password("12345678") is not None
+    assert auth.validate_password("password") is not None
+    assert auth.validate_password("onlyletters") is not None
+    assert auth.validate_password("oundroot") is not None
+    assert auth.validate_password("root", username="root") is not None
+    assert auth.validate_password("Smart2026") is None

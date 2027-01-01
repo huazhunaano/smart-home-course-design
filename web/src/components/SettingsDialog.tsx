@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { confirmAction } from "./ConfirmDialog";
 import type { AppConfig, AutomationConfig, AutomationDecision, Device, WeatherConfig } from "../types";
 
 type Props = {
@@ -112,7 +113,13 @@ export function SettingsDialog({ onClose, notify, onConfigChanged, onDemoSwitche
     const hint = mode === "full"
       ? "将重置为 2 层 16 个房间、65 台设备、20 件家具与完整门窗（保留账号与审计日志）。"
       : "将清空全部房间、设备、家具与门窗，仅保留空的一层平面图（保留账号与家具类型）。";
-    if (!window.confirm(`切换到「${label}」？\n${hint}`)) return;
+    const ok = await confirmAction({
+      title: `切换到「${label}」`,
+      message: hint,
+      confirmText: `切换到${label}`,
+      danger: mode === "blank",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       const res = await api.switchDemo(mode);

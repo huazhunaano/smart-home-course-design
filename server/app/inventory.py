@@ -21,7 +21,18 @@ from .repository import Repository
 CANVAS_W, CANVAS_H = 1200, 800
 NAME_MAX = 40
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+ICON_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
 TYPE_SIZE_MIN, TYPE_SIZE_MAX = 10, 600
+
+
+def _icon(value, default: str = "generic") -> str:
+    """图标标识：允许自定义 key，前端对未知 key 回退通用图形。"""
+    if value is None or value == "":
+        return default
+    if not isinstance(value, str) or not ICON_RE.match(value):
+        raise DomainError("INVALID_ICON",
+                          "图标标识只能包含小写字母、数字、下划线和连字符（最长 24 位）")
+    return value
 
 
 def _name(value, label: str = "名称") -> str:
@@ -552,7 +563,8 @@ class InventoryService:
         return [
             {"type": typ, "name": catalog.TYPE_NAMES.get(typ, typ),
              "capabilities": caps, "modes": catalog.MODE_ENUMS.get(typ, []),
-             "state": catalog.INITIAL_STATE.get(typ, {})}
+             "state": catalog.INITIAL_STATE.get(typ, {}),
+             **catalog.device_meta(typ)}
             for typ, caps in catalog.TYPE_CAPS.items()
         ]
 
@@ -641,6 +653,7 @@ class InventoryService:
             "name": name,
             "w": _size(data.get("w"), "宽度"),
             "h": _size(data.get("h"), "深度"),
+            "icon": _icon(data.get("icon")),
         }
         if not ID_RE.match(item["id"]):
             raise DomainError("INVALID_TYPE_ID", "类型 ID 只能包含字母、数字、下划线、点和连字符")
@@ -662,6 +675,10 @@ class InventoryService:
             patch["w"] = _size(data["w"], "宽度")
         if "h" in data:
             patch["h"] = _size(data["h"], "深度")
+        if "icon" in data:
+            if data["icon"] in (None, ""):
+                raise DomainError("INVALID_ICON", "图标标识不能为空")
+            patch["icon"] = _icon(data["icon"])
         item = self.repo.update_furniture_type(type_id, patch)
         if item is None:
             raise DomainError("FURNITURE_TYPE_NOT_FOUND", "家具类型不存在", 404)

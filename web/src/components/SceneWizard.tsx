@@ -298,7 +298,7 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
                             <button key={device.id} type="button"
                               className={active ? "wizard-device active" : "wizard-device"}
                               aria-pressed={active} onClick={() => toggleDevice(device.id)}>
-                              <span className="wizard-device-icon"><DeviceIcon type={device.type} size={22} /></span>
+                              <span className="wizard-device-icon"><DeviceIcon type={device.type} icon={device.icon} size={22} /></span>
                               <span className="wizard-device-name">{device.name}</span>
                               <span className="wizard-check">{active ? "✓" : ""}</span>
                             </button>
@@ -324,7 +324,7 @@ export function SceneWizard({ rooms, devices, deviceTypes, editing, onClose, onS
                 return (
                   <div key={id} className="wizard-config-card">
                     <div className="wizard-config-head">
-                      <span className="wizard-device-icon"><DeviceIcon type={device.type} size={20} /></span>
+                      <span className="wizard-device-icon"><DeviceIcon type={device.type} icon={device.icon} size={20} /></span>
                       <b>{device.name}</b>
                       <span className="wizard-device-room">
                         {rooms.find((r) => r.id === device.roomId)?.name ?? device.roomId}

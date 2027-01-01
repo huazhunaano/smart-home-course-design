@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS scenes (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS furniture_types (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+  icon TEXT NOT NULL DEFAULT 'generic'
 );
 CREATE TABLE IF NOT EXISTS furniture (
   id TEXT PRIMARY KEY, room_id TEXT NOT NULL, type_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -102,7 +103,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(id DESC);
 CREATE TABLE IF NOT EXISTS users (
   username TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
   display_name TEXT, created_at TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'user'
+  role TEXT NOT NULL DEFAULT 'user',
+  token_version INTEGER NOT NULL DEFAULT 1
 );
 """
 
@@ -181,7 +183,21 @@ class Repository:
         user_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(users)")}
         if "role" not in user_columns:
             self._conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+        if "token_version" not in user_columns:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
         self._conn.execute("UPDATE users SET role = 'admin' WHERE username = ?", (auth.DEFAULT_USERNAME,))
+        type_columns = {r["name"] for r in self._conn.execute(
+            "PRAGMA table_info(furniture_types)")}
+        if "icon" not in type_columns:
+            self._conn.execute(
+                "ALTER TABLE furniture_types ADD COLUMN icon TEXT NOT NULL DEFAULT 'generic'")
+        # 旧库补齐内置类型的示意图标识（id 即图标 key），其余回退 generic。
+        builtin = tuple(k for k in catalog.FURNITURE_ICONS if k != "generic")
+        marks = ",".join("?" for _ in builtin)
+        self._conn.execute(
+            f"UPDATE furniture_types SET icon = id WHERE (icon IS NULL OR icon = '' "
+            f"OR icon = 'generic') AND id IN ({marks})", builtin)
         device_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(devices)")}
         if "pos_x" not in device_columns:
             self._conn.execute("ALTER TABLE devices ADD COLUMN pos_x REAL")
@@ -257,7 +273,9 @@ class Repository:
                 (rid, name, json.dumps(polygon),
                  json.dumps(catalog.walls_from_polygon(polygon)), sort, "F1"))
         for fid, fname, w, h in catalog.FURNITURE_TYPES:
-            self._conn.execute("INSERT INTO furniture_types VALUES (?,?,?,?)", (fid, fname, w, h))
+            self._conn.execute(
+                "INSERT INTO furniture_types(id,name,w,h,icon) VALUES (?,?,?,?,?)",
+                (fid, fname, w, h, fid if fid in catalog.FURNITURE_ICONS else "generic"))
         ts = now_iso()
         for did, room, name, typ in catalog.DEVICES:
             caps = catalog.TYPE_CAPS[typ]
@@ -641,9 +659,11 @@ class Repository:
     def _device_row(r: sqlite3.Row) -> dict:
         state = json.loads(r["state"])
         state.setdefault("online", True)
+        meta = catalog.device_meta(r["type"])
         return {
             "id": r["id"], "roomId": r["room_id"], "name": r["name"], "type": r["type"],
             "capabilities": json.loads(r["capabilities"]), "driver": r["driver"],
+            "icon": meta["icon"], "model": meta["model"],
             "x": r["pos_x"], "y": r["pos_y"], "rotation": r["pos_rot"],
             "state": state, "version": r["version"], "updatedAt": r["updated_at"],
         }
@@ -755,13 +775,15 @@ class Repository:
     def furniture_types(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM furniture_types ORDER BY rowid").fetchall()
-        return [{"id": r["id"], "name": r["name"], "w": r["w"], "h": r["h"]} for r in rows]
+        return [{"id": r["id"], "name": r["name"], "w": r["w"], "h": r["h"],
+                 "icon": r["icon"] or "generic"} for r in rows]
 
     def get_furniture_type(self, type_id: str) -> dict | None:
         with self._lock:
             r = self._conn.execute("SELECT * FROM furniture_types WHERE id = ?",
                                    (type_id,)).fetchone()
-        return {"id": r["id"], "name": r["name"], "w": r["w"], "h": r["h"]} if r else None
+        return ({"id": r["id"], "name": r["name"], "w": r["w"], "h": r["h"],
+                 "icon": r["icon"] or "generic"} if r else None)
 
     def furniture_type_usage(self, type_id: str) -> int:
         with self._lock:
@@ -771,12 +793,14 @@ class Repository:
 
     def create_furniture_type(self, item: dict) -> dict:
         with self.transaction() as c:
-            c.execute("INSERT INTO furniture_types VALUES (?,?,?,?)",
-                      (item["id"], item["name"], item["w"], item["h"]))
+            c.execute(
+                "INSERT INTO furniture_types(id,name,w,h,icon) VALUES (?,?,?,?,?)",
+                (item["id"], item["name"], item["w"], item["h"],
+                 item.get("icon") or "generic"))
         return self.get_furniture_type(item["id"])  # type: ignore[return-value]
 
     def update_furniture_type(self, type_id: str, patch: dict) -> dict | None:
-        allowed = {"name": "name", "w": "w", "h": "h"}
+        allowed = {"name": "name", "w": "w", "h": "h", "icon": "icon"}
         sets, args = [], []
         for key, col in allowed.items():
             if key in patch:
@@ -903,9 +927,11 @@ class Repository:
                 counts["floors"] += 1
             for item in data.get("furnitureTypes") or []:
                 c.execute(
-                    "INSERT INTO furniture_types(id,name,w,h) VALUES (?,?,?,?) "
-                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, w=excluded.w, h=excluded.h",
-                    (item["id"], item["name"], item["w"], item["h"]))
+                    "INSERT INTO furniture_types(id,name,w,h,icon) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, w=excluded.w, "
+                    "h=excluded.h, icon=excluded.icon",
+                    (item["id"], item["name"], item["w"], item["h"],
+                     item.get("icon") or "generic"))
                 counts["furnitureTypes"] += 1
             for item in data.get("rooms") or []:
                 c.execute(
@@ -985,6 +1011,15 @@ class Repository:
     def user_count(self) -> int:
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+
+    def update_password(self, username: str, password_hash: str) -> bool:
+        """更新口令哈希并递增 token_version，使该账号此前签发的令牌全部失效。"""
+        with self.transaction() as c:
+            cur = c.execute(
+                "UPDATE users SET password_hash = ?, "
+                "token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
+                (password_hash, username))
+        return cur.rowcount > 0
 
     # ---------- 统一审计日志 ----------
     def add_audit(self, item: dict) -> None:
@@ -1177,6 +1212,18 @@ class Repository:
                 "furniture": self._conn.execute("SELECT COUNT(*) AS n FROM furniture").fetchone()["n"],
                 "openings": self._conn.execute("SELECT COUNT(*) AS n FROM openings").fetchone()["n"],
             }
+
+    def backup_to(self, dest: str | Path) -> Path:
+        """使用 SQLite 在线备份 API 生成一致性副本，不阻塞正在进行的写入。"""
+        target = Path(dest)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            out = sqlite3.connect(str(target))
+            try:
+                self._conn.backup(out)
+            finally:
+                out.close()
+        return target
 
     def add_maintenance_log(self, action: str, detail: dict) -> None:
         with self.transaction() as c:

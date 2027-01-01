@@ -171,6 +171,10 @@ const DEVICE_LAYOUT: Record<string, LayoutHint> = {
 };
 
 function modelFor(device: Device) {
+  // 优先使用服务端下发的 model（新增设备类型只要登记 model 即可渲染，无需改前端）
+  if (device.model && MODEL_SPECS[device.model]) {
+    return { kind: device.model, spec: MODEL_SPECS[device.model] };
+  }
   const kind = MODEL_BY_DEVICE[device.id] ?? MODEL_BY_TYPE[device.type];
   return { kind, spec: kind ? MODEL_SPECS[kind] : undefined };
 }
@@ -715,7 +719,24 @@ export function Scene3D(props: Props) {
       anchor: { x: number; z: number; rot: number; wallInset?: number },
       marker: Marker,
     ) => {
-      if (!spec) return;
+      if (!spec) {
+        // 未知设备类型的通用占位体，避免在 3D 中“消失”
+        const holder = new THREE.Group();
+        holder.position.set(anchor.x, 0.16, anchor.z);
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(0.3, 0.3, 0.3),
+          new THREE.MeshStandardMaterial({
+            color: cssColor("--scene-device-off", 0xdcdcdc), roughness: 0.55, metalness: 0.05,
+          }),
+        );
+        box.castShadow = true;
+        box.receiveShadow = true;
+        holder.add(box);
+        scene.add(holder);
+        disposables.push(box.geometry, box.material as THREE.Material);
+        marker.model = holder;
+        return;
+      }
       const tableTop = furnitureTopY(device, furniture, types);
       const baseY = spec.mount === "table"
         ? (tableTop !== undefined ? tableTop + 0.012 : 0.003)

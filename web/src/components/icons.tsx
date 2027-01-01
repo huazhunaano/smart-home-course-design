@@ -1,7 +1,8 @@
-type Props = { type: string; size?: number };
+type Props = { type: string; icon?: string; size?: number };
 
-/** 线性图标：按设备族区分，颜色跟随 currentColor，保持黑白灰体系 */
-export function DeviceIcon({ type, size = 18 }: Props) {
+/** 线性图标：优先使用服务端下发的 icon 标识，未知标识回退通用图标 */
+export function DeviceIcon({ type, icon, size = 18 }: Props) {
+  const key = icon || type;
   const common = {
     width: size,
     height: size,
@@ -12,7 +13,7 @@ export function DeviceIcon({ type, size = 18 }: Props) {
     strokeLinecap: "round" as const,
     strokeLinejoin: "round" as const,
   };
-  switch (type) {
+  switch (key) {
     case "light":
       return (
         <svg {...common}>
