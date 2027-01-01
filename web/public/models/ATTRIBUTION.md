@@ -30,3 +30,14 @@
 | curtain.glb | Curtains Double | Quaternius | CC0 1.0 | https://poly.pizza/m/kkeII96j9N |
 | ricecooker.glb | Rice Cooker | MilkAndBanana | CC0 1.0 | https://poly.pizza/m/b1UsSWf1sy |
 | waterheater.glb | Water Tank | Quaternius | CC0 1.0 | https://poly.pizza/m/XVB8vUbnZb |
+
+## 家具与门窗模型（`furniture/`）
+
+以下模型为本项目原创素材，由 `scripts/gen_furniture_models.py` 在 Blender 中用基础几何体
+程序化建模并导出（无第三方模型、贴图或素材），随项目以 CC0 1.0 分发，可自由使用与再生成：
+
+| 文件 | 说明 |
+| --- | --- |
+| sofa.glb / bed-double.glb / bed-single.glb / wardrobe.glb | 沙发、双人床、单人床、衣柜 |
+| dining-table.glb / tv-cabinet.glb / desk.glb / nightstand.glb | 餐桌、电视柜、书桌、床头柜 |
+| door.glb / window.glb | 门、窗（玻璃材质透明） |

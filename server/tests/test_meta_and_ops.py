@@ -113,6 +113,52 @@ def test_new_device_type_only_needs_catalog_registration(client, monkeypatch):
     assert client.delete(f"/api/devices/{device['id']}").status_code == 200
 
 
+def test_free_placement_skips_room_bounds(client):
+    """3D 沙盘自由拖拽：free=true 允许落在房间外并落库；不传 free 仍保持原有几何约束。"""
+    created = client.post("/api/furniture", json={"roomId": "R2", "typeId": "sofa", "name": "自由摆放测试"})
+    assert created.status_code == 201
+    fid = created.json()["id"]
+    rejected = client.patch(f"/api/furniture/{fid}", json={"x": 1100, "y": 700})
+    assert rejected.status_code == 400
+    assert rejected.json()["detail"]["error"] == "FURNITURE_OUT_OF_ROOM"
+
+    moved = client.patch(f"/api/furniture/{fid}", json={"x": 1100, "y": 700, "free": True})
+    assert moved.status_code == 200
+    assert (moved.json()["x"], moved.json()["y"]) == (1100, 700)
+    rotated = client.patch(f"/api/furniture/{fid}", json={"rotation": 45, "free": True})
+    assert rotated.status_code == 200 and rotated.json()["rotation"] == 45
+    bad = client.patch(f"/api/furniture/{fid}", json={"rotation": 45.5, "free": True})
+    assert bad.status_code == 422  # 旋转角在请求模型层即要求整数
+    assert client.delete(f"/api/furniture/{fid}").status_code == 200
+
+    device = client.post("/api/devices", json={"roomId": "R2", "type": "socket"}).json()
+    out = client.patch(f"/api/devices/{device['id']}", json={"x": 5, "y": 5})
+    assert out.status_code == 400 and out.json()["detail"]["error"] == "DEVICE_OUT_OF_ROOM"
+    ok = client.patch(f"/api/devices/{device['id']}", json={"x": 5, "y": 5, "free": True})
+    assert ok.status_code == 200 and (ok.json()["x"], ok.json()["y"]) == (5, 5)
+    assert client.delete(f"/api/devices/{device['id']}").status_code == 200
+
+
+def test_light_driver_auto_power_and_brightness(client):
+    """模拟驱动：调色温/亮度时自动开灯，开灯时亮度为 0 自动补 80，保证灯可见。"""
+    device = client.post("/api/devices", json={"roomId": "R2", "type": "light"}).json()
+    did = device["id"]
+
+    def command(capability, value):
+        res = client.post(f"/api/devices/{did}/commands",
+                          json={"capability": capability, "value": value})
+        assert res.status_code == 200, res.text
+        return res.json()["state"]
+
+    state = command("colorTemp", 5000)
+    assert state["power"] is True and state["brightness"] == 80 and state["colorTemp"] == 5000
+    state = command("power", False)
+    assert state["power"] is False
+    state = command("brightness", 35)
+    assert state["power"] is True and state["brightness"] == 35
+    assert client.delete(f"/api/devices/{did}").status_code == 200
+
+
 def test_password_policy():
     assert auth.validate_password("short") is not None
     assert auth.validate_password("12345678") is not None

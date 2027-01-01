@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type { Device, Furniture, FurnitureType, Room } from "../types";
-import { bbox, centroid, devicePositions, pointInPolygon } from "../layout";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import type { Device, Furniture, FurnitureType, Opening, Room } from "../types";
+import { bbox, centroid, devicePositions } from "../layout";
 
 const CM = 0.01; // 平面图单位 cm → 3D 米
 const WALL_H = 1.2;
 const WALL_T = 0.1;
+const WINDOW_BOTTOM = 0.42;
+const WINDOW_TOP = 1.08;
 
 // 温湿度、人体、光照、烟感只提供数据，不做 3D 实体
 const SENSOR_TYPES = new Set(["thsensor", "presence", "lux", "smoke"]);
@@ -86,6 +89,52 @@ function loadDeviceModel(file: string): Promise<THREE.Group> {
     modelCache.set(file, cached);
   }
   return cached;
+}
+
+// 键为家具类型 icon 标识（与后端 FurnitureType.icon 一致）；未命中时回退按 typeId 查找
+const FURNITURE_MODEL_BY_ICON: Record<string, string> = {
+  sofa: "sofa.glb",
+  bed_double: "bed-double.glb",
+  bed_single: "bed-single.glb",
+  wardrobe: "wardrobe.glb",
+  dining_table: "dining-table.glb",
+  tv_cabinet: "tv-cabinet.glb",
+  desk: "desk.glb",
+  nightstand: "nightstand.glb",
+};
+const FURNITURE_MODEL_H: Record<string, number> = {
+  sofa: 0.84,
+  bed_double: 1.02,
+  bed_single: 0.98,
+  wardrobe: 1.9,
+  dining_table: 0.92,
+  tv_cabinet: 0.45,
+  desk: 0.72,
+  nightstand: 0.5,
+};
+const PROP_BASE = `${import.meta.env.BASE_URL}models/furniture/`;
+const propModelCache = new Map<string, Promise<THREE.Group>>();
+/** 家具、门、窗等沙盘道具模型加载（含缓存） */
+function loadPropModel(file: string): Promise<THREE.Group> {
+  let cached = propModelCache.get(file);
+  if (!cached) {
+    cached = gltfLoader.loadAsync(PROP_BASE + file)
+      .then((gltf) => gltf.scene)
+      .catch((err) => {
+        propModelCache.delete(file);
+        throw err;
+      });
+    propModelCache.set(file, cached);
+  }
+  return cached;
+}
+
+function furnitureModelFile(type: FurnitureType | undefined): { key: string; file: string } | null {
+  const icon = type?.icon;
+  const byIcon = icon ? FURNITURE_MODEL_BY_ICON[icon] : undefined;
+  if (byIcon) return { key: icon as string, file: byIcon };
+  const byId = type ? FURNITURE_MODEL_BY_ICON[type.id] : undefined;
+  return byId ? { key: type!.id, file: byId } : null;
 }
 
 // 墙面安装：把设备点吸附到最近的墙，并朝房间中心
@@ -211,12 +260,11 @@ function resolveDeviceAnchor(
   fallback: [number, number],
   spec: ModelSpec | undefined,
 ) {
-  const hint = DEVICE_LAYOUT[device.id];
-  let [px, py] = hintPoint(hint, room, furniture, types, fallback);
   if (typeof device.x === "number" && typeof device.y === "number") {
-    px = device.x;
-    py = device.y;
+    return { x: wx(device.x), z: wz(device.y), rot: 0 };
   }
+  const hint = DEVICE_LAYOUT[device.id];
+  const [px, py] = hintPoint(hint, room, furniture, types, fallback);
   if (!spec) return { x: wx(px), z: wz(py), rot: 0 };
   const wallHugging = spec.mount === "wall" || (spec.mount === "floor" && hint?.kind === "wall");
   if (wallHugging) {
@@ -262,30 +310,6 @@ type DragSession = {
   lastX: number;
   lastY: number;
 };
-
-function furnitureCorners(x: number, y: number, w: number, h: number, rotation: number): [number, number][] {
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  const rad = (rotation * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const out: [number, number][] = [];
-  for (const [px, py] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] as [number, number][]) {
-    out.push([
-      cx + (px - cx) * cos - (py - cy) * sin,
-      cy + (px - cx) * sin + (py - cy) * cos,
-    ]);
-  }
-  return out;
-}
-
-function furnitureFitsRoom(room: Room, x: number, y: number, w: number, h: number, rotation: number): boolean {
-  const corners = furnitureCorners(x, y, w, h, rotation);
-  if (!corners.every(([px, py]) => pointInPolygon(px, py, room.polygon))) return false;
-  const cx = corners.reduce((sum, point) => sum + point[0], 0) / 4;
-  const cy = corners.reduce((sum, point) => sum + point[1], 0) / 4;
-  return pointInPolygon(cx, cy, room.polygon);
-}
 
 function normalizeAngle(value: number): number {
   return ((Math.round(value) % 360) + 360) % 360;
@@ -338,6 +362,7 @@ type Props = {
   devices: Device[];
   furniture: Furniture[];
   types: FurnitureType[];
+  openings?: Opening[];
   selectedRoom: string | null;
   selectedDevice: string | null;
   selectedFurniture: string | null;
@@ -366,44 +391,185 @@ type Marker = {
   model?: THREE.Group;
 };
 
-const LIGHT_BASE_HEMI = 0.95;
-const LIGHT_BASE_SUN = 1.05;
-const LIGHT_BOOST = 1.1;
-const LIGHT_POINT_MAX = 4.5;
+type LampGlow = { glow: THREE.Sprite; beam: THREE.Mesh | null; beamMat: THREE.MeshBasicMaterial | null };
+let lampGlowTexture: THREE.Texture | null = null;
+function getLampGlowTexture(): THREE.Texture {
+  if (lampGlowTexture) return lampGlowTexture;
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(0.18, "rgba(255,255,255,0.95)");
+    g.addColorStop(0.45, "rgba(255,255,255,0.35)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  lampGlowTexture = tex;
+  return tex;
+}
+const LIGHT_POINT_MAX = 16;
+const LIGHT_WARM = new THREE.Color(0xffb26b);
+const LIGHT_COOL = new THREE.Color(0xeaf3ff);
+const NIGHT_SKY = new THREE.Color(0x0b1220);
+const SUNSET_SKY = new THREE.Color(0xf29b62);
+const DAY_HEMI = new THREE.Color(0xfff8ec);
+const NIGHT_HEMI = new THREE.Color(0x5d74a8);
+const DAY_GROUND = new THREE.Color(0xa79d8c);
+const NIGHT_GROUND = new THREE.Color(0x1b2438);
+const SUNSET_COLOR = new THREE.Color(0xff9a5a);
+const SUN_NOON_COLOR = new THREE.Color(0xfff3df);
+const MOON_COLOR = new THREE.Color(0x9ab6ff);
+
+function currentTimeOfDay(): number {
+  const d = new Date();
+  return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+}
+
+function formatClock(hour: number): string {
+  const h = ((hour % 24) + 24) % 24;
+  const hh = Math.floor(h);
+  const mm = Math.floor((h - hh) * 60);
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+function formatClockSeconds(hour: number): string {
+  const total = Math.floor((((hour % 24) + 24) % 24) * 3600);
+  const hh = Math.floor(total / 3600);
+  const mm = Math.floor((total % 3600) / 60);
+  const ss = total % 60;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+}
+
+function daylightState(hour: number) {
+  const h = ((hour % 24) + 24) % 24;
+  const sunEl = Math.sin(((h - 6) / 12) * Math.PI);
+  const raw = Math.min(1, Math.max(0, (sunEl + 0.10) / 0.32));
+  const day = raw * raw * (3 - 2 * raw);
+  const night = 1 - day;
+  const twilight = Math.max(0, 1 - Math.abs(sunEl) / 0.32);
+  return { h, sunEl, day, night, twilight };
+}
 
 function lightLevel(device: Device): number {
   if (device.type !== "light" || device.state?.online === false || device.state?.power !== true) return 0;
   const raw = Number(device.state?.brightness ?? 0);
-  if (!Number.isFinite(raw)) return 0;
+  if (!Number.isFinite(raw) || raw <= 0) return 0.8;
   return Math.min(1, Math.max(0, raw / 100));
 }
 
-function applySceneLighting(
-  devices: Device[],
-  hemi: THREE.HemisphereLight | null,
-  sun: THREE.DirectionalLight | null,
-  points: Map<string, THREE.PointLight>,
-  markers: Map<string, Marker>,
-) {
+type SunAnchor = { x: number; z: number; span: number };
+
+type SceneLighting = {
+  devices: Device[];
+  hemi: THREE.HemisphereLight | null;
+  sun: THREE.DirectionalLight | null;
+  points: Map<string, THREE.PointLight>;
+  markers: Map<string, Marker>;
+  hour: number;
+  scene: THREE.Scene | null;
+  sunAnchor: SunAnchor | null;
+  dayBg: THREE.Color | null;
+  effects: Map<string, LampGlow> | null;
+};
+
+// 每秒实时同步时会被反复调用，复用临时 Color 避免持续分配
+const scratchLightColor = new THREE.Color();
+const scratchBackground = new THREE.Color();
+
+function applySceneLighting(state: SceneLighting) {
+  const { devices, hemi, sun, points, markers, hour, scene, sunAnchor, dayBg, effects } = state;
   const lights = devices.filter((d) => d.type === "light");
   let total = 0;
   for (const d of lights) {
     const level = lightLevel(d);
-    total += level;
+    const shaped = level <= 0 ? 0 : Math.pow(level, 1.6);
+    total += shaped;
+    const cct = Number(d.state?.colorTemp ?? 4000);
+    const mix = Math.min(1, Math.max(0, (cct - 2700) / 3800));
+    const lightColor = scratchLightColor.copy(LIGHT_WARM).lerp(LIGHT_COOL, mix);
     const point = points.get(d.id);
     if (point) {
-      point.intensity = level * LIGHT_POINT_MAX;
+      point.intensity = shaped * LIGHT_POINT_MAX;
       point.visible = level > 0;
+      point.color.copy(lightColor);
+    }
+    const effect = effects?.get(d.id);
+    if (effect) {
+      const gm = effect.glow.material as THREE.SpriteMaterial;
+      gm.color.copy(lightColor);
+      gm.opacity = shaped > 0 ? Math.min(0.95, 0.16 + shaped * 0.85) : 0;
+      effect.glow.visible = shaped > 0;
+      effect.glow.scale.setScalar(0.45 + shaped * 0.95);
+      if (effect.beam && effect.beamMat) {
+        effect.beamMat.color.copy(lightColor);
+        effect.beamMat.opacity = shaped * 0.12;
+        effect.beam.visible = shaped > 0.01;
+      }
     }
     const marker = markers.get(d.id);
     if (marker) {
       const material = marker.ball.material as THREE.MeshStandardMaterial;
-      material.emissiveIntensity = level > 0 ? 0.18 + level * 0.72 : 0;
+      material.emissiveIntensity = level > 0 ? 0.12 + Math.pow(level, 1.4) * 1.25 : 0;
     }
   }
   const factor = Math.min(1, total / 3);
-  if (hemi) hemi.intensity = LIGHT_BASE_HEMI + factor * LIGHT_BOOST;
-  if (sun) sun.intensity = LIGHT_BASE_SUN + factor * LIGHT_BOOST;
+  const { h, sunEl, day, night, twilight } = daylightState(hour);
+  if (hemi) {
+    hemi.color.copy(NIGHT_HEMI).lerp(DAY_HEMI, day);
+    if (twilight > 0.01) hemi.color.lerp(SUNSET_SKY, twilight * 0.18);
+    hemi.groundColor.copy(NIGHT_GROUND).lerp(DAY_GROUND, day);
+    hemi.intensity = 0.14 + day * 1.18 + night * 0.06 + factor * (0.65 + night * 1.25);
+  }
+  if (sun) {
+    if (sunEl > -0.12) {
+      const t = (h - 6) / 12;
+      const sunHeight = Math.max(0, Math.sin(Math.min(1, Math.max(0, t)) * Math.PI));
+      sun.color.copy(SUNSET_COLOR).lerp(SUN_NOON_COLOR, Math.min(1, sunHeight * 1.5));
+      sun.intensity = day * (2.0 + factor * 0.65) + twilight * 0.12;
+      if (sunAnchor) {
+        const angle = Math.PI * Math.min(1, Math.max(0, t));
+        sun.position.set(
+          sunAnchor.x + Math.cos(angle) * sunAnchor.span * 0.95,
+          0.35 + Math.max(0.06, sunHeight) * sunAnchor.span * 1.25,
+          sunAnchor.z + sunAnchor.span * 0.35,
+        );
+      }
+    } else {
+      const moonEl = Math.min(1, Math.max(0.15, -sunEl));
+      sun.color.copy(MOON_COLOR);
+      sun.intensity = 0.10 + 0.22 * moonEl + factor * 0.04;
+      if (sunAnchor) {
+        const angle = Math.PI * 1.35 + (h / 24) * Math.PI * 0.6;
+        sun.position.set(
+          sunAnchor.x + Math.cos(angle) * sunAnchor.span * 0.8,
+          0.4 + moonEl * sunAnchor.span * 0.95,
+          sunAnchor.z + Math.sin(angle) * sunAnchor.span * 0.45,
+        );
+      }
+    }
+    if (sunAnchor) {
+      sun.target.position.set(sunAnchor.x, 0, sunAnchor.z);
+      sun.target.updateMatrixWorld();
+    }
+  }
+  if (scene) {
+    if (dayBg) {
+      scratchBackground.copy(NIGHT_SKY).lerp(dayBg, day);
+      if (twilight > 0.01) scratchBackground.lerp(SUNSET_SKY, twilight * 0.35);
+      if (scene.background instanceof THREE.Color) {
+        scene.background.copy(scratchBackground);
+      } else {
+        scene.background = scratchBackground.clone();
+      }
+    }
+    scene.environmentIntensity = 0.16 + day * 0.95 + factor * 0.35;
+  }
 }
 
 const wx = (cm: number) => cm * CM;
@@ -441,21 +607,29 @@ type Label = {
 };
 
 export function Scene3D(props: Props) {
-  const { rooms, devices, furniture, types, selectedRoom, selectedDevice, selectedFurniture, onExit } = props;
+  const { rooms, devices, furniture, types, openings = [], selectedRoom, selectedDevice, selectedFurniture, onExit } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const labelsHostRef = useRef<HTMLDivElement | null>(null);
   const resetRef = useRef<() => void>(() => {});
   const markers = useRef(new Map<string, Marker>());
   const roomVisuals = useRef(new Map<string, RoomVisual>());
-  const furnitureMeshes = useRef(new Map<string, THREE.Mesh>());
+  const furnitureMeshes = useRef(new Map<string, THREE.Object3D>());
   const viewRef = useRef<{ position: THREE.Vector3; target: THREE.Vector3 } | null>(null);
   const lightPointsRef = useRef(new Map<string, THREE.PointLight>());
+  const lightEffectsRef = useRef(new Map<string, LampGlow>());
   const hemiLightRef = useRef<THREE.HemisphereLight | null>(null);
   const sunLightRef = useRef<THREE.DirectionalLight | null>(null);
   const labels = useRef<Label[]>([]);
   const selectedRef = useRef(selectedDevice);
   selectedRef.current = selectedDevice;
   const [draftAngle, setDraftAngle] = useState<number | null>(null);
+  const [timeOfDay, setTimeOfDay] = useState<number>(() => currentTimeOfDay());
+  const [liveSync, setLiveSync] = useState(true);
+  const timeRef = useRef(timeOfDay);
+  timeRef.current = timeOfDay;
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const sunAnchorRef = useRef<{ x: number; z: number; span: number } | null>(null);
+  const dayBgRef = useRef<THREE.Color>(new THREE.Color(0xf6f6f6));
   const callbacks = useRef({
     onSelectRoom: props.onSelectRoom,
     onSelectDevice: props.onSelectDevice,
@@ -478,6 +652,7 @@ export function Scene3D(props: Props) {
   const furnitureSig = furniture.map((f) =>
     `${f.id}:${f.roomId}:${f.typeId}:${f.x}:${f.y}:${f.rotation}:${f.deviceId ?? ""}`).join("|");
   const typeSig = types.map((t) => `${t.id}:${t.w}:${t.h}`).join("|");
+  const openingSig = openings.map((o) => `${o.id}:${o.roomId}:${o.kind}:${o.x1}:${o.y1}:${o.x2}:${o.y2}:${o.swing}`).join("|");
 
   useEffect(() => {
     const host = hostRef.current;
@@ -485,6 +660,8 @@ export function Scene3D(props: Props) {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(cssColor("--scene-bg", 0xf6f6f6));
+    sceneRef.current = scene;
+    dayBgRef.current = new THREE.Color(cssColor("--scene-bg", 0xf6f6f6));
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -496,7 +673,17 @@ export function Scene3D(props: Props) {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
     host.appendChild(renderer.domElement);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnvironment = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnvironment, 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.6;
+    pmrem.dispose();
+    const disposeRoomEnv = (roomEnvironment as unknown as { dispose?: () => void }).dispose;
+    if (disposeRoomEnv) disposeRoomEnv.call(roomEnvironment);
     let disposed = false;
 
     const points = rooms.flatMap((r) => r.polygon);
@@ -545,9 +732,14 @@ export function Scene3D(props: Props) {
     sun.shadow.camera.top = span;
     sun.shadow.camera.bottom = -span;
     sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 0.02;
+    sun.target.position.set(centerX, 0, centerZ);
+    scene.add(sun.target);
     scene.add(sun);
     sunLightRef.current = sun;
+    sunAnchorRef.current = { x: centerX, z: centerZ, span };
     lightPointsRef.current.clear();
+    lightEffectsRef.current.clear();
 
     const disposables: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] = [];
     const pickables: THREE.Object3D[] = [];
@@ -603,7 +795,7 @@ export function Scene3D(props: Props) {
       const floorGeo = new THREE.ShapeGeometry(shape);
       const floorMat = new THREE.MeshStandardMaterial({
         color: room.id === selectedRoom ? accentSoft : floorColor,
-        roughness: 0.95, side: THREE.DoubleSide,
+        roughness: 0.62, metalness: 0.04, side: THREE.DoubleSide,
       });
       disposables.push(floorGeo, floorMat);
       const floor = new THREE.Mesh(floorGeo, floorMat);
@@ -642,7 +834,13 @@ export function Scene3D(props: Props) {
       });
     }
 
-    // 墙体：相邻房间的共享墙去重，避免双层墙面闪烁
+    // 墙体：相邻房间的共享墙去重；门窗位置切出真实洞口，避免门只出现在一侧
+    const wallColor = cssColor("--scene-wall", 0xdedede);
+    const wallOpenings = openings.map((o) => {
+      const dx = o.x2 - o.x1;
+      const dy = o.y2 - o.y1;
+      return { ...o, dx, dy, len: Math.hypot(dx, dy) };
+    }).filter((o) => o.len > 0.1 && o.len < 300);
     const seenWalls = new Set<string>();
     for (const room of rooms) {
       const segs: number[][] = room.walls && room.walls.length
@@ -651,21 +849,123 @@ export function Scene3D(props: Props) {
             const q = room.polygon[(i + 1) % room.polygon.length];
             return [p[0], p[1], q[0], q[1]];
           });
-      for (const [axCm, azCm, bxCm, bzCm] of segs) {
-        const a = `${axCm.toFixed(1)},${azCm.toFixed(1)}`;
-        const b = `${bxCm.toFixed(1)},${bzCm.toFixed(1)}`;
+      for (const [axCm, ayCm, bxCm, byCm] of segs) {
+        const a = `${axCm.toFixed(1)},${ayCm.toFixed(1)}`;
+        const b = `${bxCm.toFixed(1)},${byCm.toFixed(1)}`;
         const key = a < b ? `${a}|${b}` : `${b}|${a}`;
         if (seenWalls.has(key)) continue;
         seenWalls.add(key);
-        const ax = wx(axCm), az = wz(azCm);
-        const bx = wx(bxCm), bz = wz(bzCm);
-        const len = Math.hypot(bx - ax, bz - az);
-        if (len < 0.01) continue;
-        const wall = box(len, WALL_H, WALL_T, cssColor("--scene-wall", 0xdedede));
-        wall.position.set((ax + bx) / 2, WALL_H / 2, (az + bz) / 2);
-        wall.rotation.y = Math.atan2(-(bz - az), bx - ax);
-        scene.add(wall);
+        const lenCm = Math.hypot(bxCm - axCm, byCm - ayCm);
+        if (lenCm < 1) continue;
+        const ux = (bxCm - axCm) / lenCm;
+        const uy = (byCm - ayCm) / lenCm;
+        const cuts: { lo: number; hi: number; kind: string }[] = [];
+        for (const o of wallOpenings) {
+          const c1 = Math.abs((o.x1 - axCm) * uy - (o.y1 - ayCm) * ux);
+          const c2 = Math.abs((o.x2 - axCm) * uy - (o.y2 - ayCm) * ux);
+          if (c1 > 5 || c2 > 5) continue;
+          if (Math.abs((o.dx * ux + o.dy * uy) / o.len) < 0.98) continue;
+          const t1 = (o.x1 - axCm) * ux + (o.y1 - ayCm) * uy;
+          const t2 = (o.x2 - axCm) * ux + (o.y2 - ayCm) * uy;
+          const lo = Math.max(0, Math.min(t1, t2));
+          const hi = Math.min(lenCm, Math.max(t1, t2));
+          if (hi - lo > 0.1) cuts.push({ lo, hi, kind: o.kind });
+        }
+        const addWallPiece = (startCm: number, endCm: number, height: number, baseY = 0) => {
+          const pieceLen = (endCm - startCm) * CM;
+          if (pieceLen <= 0.005 || height <= 0.005) return;
+          const mid = (startCm + endCm) / 2;
+          const wall = box(pieceLen, height, WALL_T, wallColor);
+          wall.position.set(wx(axCm + ux * mid), baseY + height / 2, wz(ayCm + uy * mid));
+          wall.rotation.y = Math.atan2(uy, ux);
+          scene.add(wall);
+        };
+        if (cuts.length === 0) {
+          addWallPiece(0, lenCm, WALL_H);
+          continue;
+        }
+        const points = new Set<number>([0, lenCm]);
+        for (const c of cuts) {
+          points.add(c.lo);
+          points.add(c.hi);
+        }
+        const sorted = [...points].sort((x, y) => x - y);
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const t0 = sorted[i];
+          const t1 = sorted[i + 1];
+          if (t1 - t0 < 0.05) continue;
+          const mid = (t0 + t1) / 2;
+          const covering = cuts.filter((c) => mid >= c.lo && mid <= c.hi);
+          if (covering.some((c) => c.kind === "door")) continue;
+          if (covering.some((c) => c.kind === "window")) {
+            addWallPiece(t0, t1, WINDOW_BOTTOM, 0);
+            addWallPiece(t0, t1, WALL_H - WINDOW_TOP, WINDOW_TOP);
+          } else {
+            addWallPiece(t0, t1, WALL_H, 0);
+          }
+        }
       }
+    }
+
+    // 门窗内饰
+    for (const opening of openings) {
+      const opRoom = rooms.find((r) => r.id === opening.roomId);
+      if (!opRoom) continue;
+      const ax = wx(opening.x1), az = wz(opening.y1);
+      const bx = wx(opening.x2), bz = wz(opening.y2);
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.05) continue;
+      const midX = (ax + bx) / 2;
+      const midZ = (az + bz) / 2;
+      const [rcx, rcy] = centroid(opRoom.polygon);
+      let nx = wx(rcx) - midX;
+      let nz = wz(rcy) - midZ;
+      const nl = Math.hypot(nx, nz) || 1;
+      nx /= nl;
+      nz /= nl;
+      const isDoor = opening.kind === "door";
+      const holder = new THREE.Group();
+      holder.position.set(midX, isDoor ? 0 : WINDOW_BOTTOM, midZ);
+      holder.rotation.y = Math.atan2(-(bz - az), bx - ax);
+      scene.add(holder);
+      void loadPropModel(isDoor ? "door.glb" : "window.glb").then((source) => {
+        if (disposed) return;
+        const content = source.clone(true);
+        content.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.receiveShadow = true;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const cloned = mats.map((m) => m.clone());
+          mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+          let transparent = false;
+          for (const m of cloned) {
+            const mm = m as THREE.MeshStandardMaterial;
+            mm.side = THREE.DoubleSide;
+            if (mm.transparent || mm.name.toLowerCase().includes("glass")) {
+              transparent = true;
+              mm.transparent = true;
+              mm.depthWrite = false;
+              mm.opacity = Math.min(mm.opacity, 0.38);
+              mm.roughness = 0.08;
+              mm.metalness = 0.0;
+            }
+          }
+          mesh.castShadow = !transparent;
+        });
+        const targetH = isDoor ? WALL_H : WINDOW_TOP - WINDOW_BOTTOM;
+        const bounds = new THREE.Box3().setFromObject(content);
+        const size = bounds.getSize(new THREE.Vector3());
+        const sx = len / (size.x || 1);
+        const sy = targetH / (size.y || 1);
+        content.scale.set(sx, sy, Math.max(0.7, Math.min(1.4, sx)));
+        bounds.setFromObject(content);
+        const center = bounds.getCenter(new THREE.Vector3());
+        content.position.x -= center.x;
+        content.position.z -= center.z;
+        content.position.y -= bounds.min.y;
+        holder.add(content);
+      }).catch(() => undefined);
     }
 
     // 全屋家具
@@ -676,14 +976,51 @@ export function Scene3D(props: Props) {
       const w = (t?.w ?? 80) * CM;
       const d = (t?.h ?? 60) * CM;
       const h = FURNITURE_H[f.typeId] ?? 0.65;
-      const mesh = box(w, h, d, cssColor("--scene-furniture", 0xebebeb));
-      mesh.position.set(wx(f.x) + w / 2, h / 2, wz(f.y) - d / 2);
-      mesh.rotation.y = (f.rotation * Math.PI) / 180;
-      mesh.userData.furnitureId = f.id;
-      mesh.userData.roomId = f.roomId;
-      scene.add(mesh);
-      pickables.push(mesh);
-      furnitureMeshes.current.set(f.id, mesh);
+      const holder = new THREE.Group();
+      holder.position.set(wx(f.x) + w / 2, 0, wz(f.y) - d / 2);
+      holder.rotation.y = (f.rotation * Math.PI) / 180;
+      holder.userData.furnitureId = f.id;
+      holder.userData.roomId = f.roomId;
+      const placeholder = box(w, h, d, cssColor("--scene-furniture", 0xebebeb), false);
+      placeholder.position.y = h / 2;
+      placeholder.userData.furnitureId = f.id;
+      placeholder.userData.roomId = f.roomId;
+      holder.add(placeholder);
+      scene.add(holder);
+      pickables.push(holder);
+      furnitureMeshes.current.set(f.id, holder);
+      const model = furnitureModelFile(t);
+      if (!model) continue;
+      void loadPropModel(model.file).then((source) => {
+        if (disposed) return;
+        const content = source.clone(true);
+        content.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.userData.furnitureId = f.id;
+          mesh.userData.roomId = f.roomId;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const cloned = mats.map((m) => m.clone());
+          mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+          for (const m of cloned) {
+            const mm = m as THREE.MeshStandardMaterial;
+            if (mm.transparent) mm.depthWrite = false;
+          }
+        });
+        const targetH = FURNITURE_MODEL_H[model.key] ?? h;
+        const bounds = new THREE.Box3().setFromObject(content);
+        const size = bounds.getSize(new THREE.Vector3());
+        content.scale.set(w / (size.x || 1), targetH / (size.y || 1), d / (size.z || 1));
+        bounds.setFromObject(content);
+        const center = bounds.getCenter(new THREE.Vector3());
+        content.position.x -= center.x;
+        content.position.z -= center.z;
+        content.position.y -= bounds.min.y;
+        holder.remove(placeholder);
+        holder.add(content);
+      }).catch(() => undefined);
     }
 
     // 设备标记：只渲染可控设备；传感器不进入 3D
@@ -723,17 +1060,17 @@ export function Scene3D(props: Props) {
         // 未知设备类型的通用占位体，避免在 3D 中“消失”
         const holder = new THREE.Group();
         holder.position.set(anchor.x, 0.16, anchor.z);
-        const box = new THREE.Mesh(
+        const boxMesh = new THREE.Mesh(
           new THREE.BoxGeometry(0.3, 0.3, 0.3),
           new THREE.MeshStandardMaterial({
             color: cssColor("--scene-device-off", 0xdcdcdc), roughness: 0.55, metalness: 0.05,
           }),
         );
-        box.castShadow = true;
-        box.receiveShadow = true;
-        holder.add(box);
+        boxMesh.castShadow = true;
+        boxMesh.receiveShadow = true;
+        holder.add(boxMesh);
         scene.add(holder);
-        disposables.push(box.geometry, box.material as THREE.Material);
+        disposables.push(boxMesh.geometry, boxMesh.material as THREE.Material);
         marker.model = holder;
         return;
       }
@@ -877,12 +1214,53 @@ export function Scene3D(props: Props) {
         const marker = markers.current.get(d.id)!;
         const point = new THREE.PointLight(0xffe4c0, 0, 5.5, 2);
         point.position.copy(marker.model?.position ?? marker.ball.position);
+        point.castShadow = true;
+        point.shadow.mapSize.set(512, 512);
+        point.shadow.bias = -0.003;
+        point.shadow.camera.near = 0.05;
+        point.shadow.camera.far = 7;
         scene.add(point);
         lightPointsRef.current.set(d.id, point);
+        const glowMat = new THREE.SpriteMaterial({
+          map: getLampGlowTexture(), color: 0xffe4c0, transparent: true, opacity: 0,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        });
+        const glow = new THREE.Sprite(glowMat);
+        glow.position.copy(point.position);
+        glow.scale.setScalar(0.5);
+        glow.visible = false;
+        scene.add(glow);
+        disposables.push(glowMat);
+        let beam: THREE.Mesh | null = null;
+        let beamMat: THREE.MeshBasicMaterial | null = null;
+        if (spec?.mount === "center") {
+          const beamGeo = new THREE.ConeGeometry(0.85, 1.15, 24, 1, true);
+          beamMat = new THREE.MeshBasicMaterial({
+            color: 0xffe4c0, transparent: true, opacity: 0,
+            blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+          });
+          beam = new THREE.Mesh(beamGeo, beamMat);
+          beam.position.set(point.position.x, point.position.y - 0.575, point.position.z);
+          beam.visible = false;
+          scene.add(beam);
+          disposables.push(beamGeo, beamMat);
+        }
+        lightEffectsRef.current.set(d.id, { glow, beam, beamMat });
       }
     }
 
-    applySceneLighting(devices, hemi, sun, lightPointsRef.current, markers.current);
+    applySceneLighting({
+      devices,
+      hemi,
+      sun,
+      points: lightPointsRef.current,
+      markers: markers.current,
+      hour: timeRef.current,
+      scene,
+      sunAnchor: sunAnchorRef.current,
+      dayBg: dayBgRef.current,
+      effects: lightEffectsRef.current,
+    });
 
     const selectedMarkerRoom = selectedDevice
       ? markers.current.get(selectedDevice)?.roomId ?? null : null;
@@ -919,7 +1297,7 @@ export function Scene3D(props: Props) {
     };
     const pick = (ev: PointerEvent) => {
       setPointer(ev);
-      return raycaster.intersectObjects(pickables, false);
+      return raycaster.intersectObjects(pickables, true);
     };
     const groundPoint = (ev: PointerEvent) => {
       setPointer(ev);
@@ -1035,18 +1413,13 @@ export function Scene3D(props: Props) {
       const dxCm = (point.x - drag.startPoint.x) / CM;
       const dyCm = -(point.z - drag.startPoint.z) / CM;
       if (drag.kind === "furniture") {
-        const nx = Math.round(drag.originX + dxCm);
-        const ny = Math.round(drag.originY + dyCm);
-        if (!furnitureFitsRoom(drag.room, nx, ny, drag.widthCm, drag.heightCm, drag.rotation)) return;
+        const nx = Math.max(0, Math.min(1200 - drag.widthCm, Math.round(drag.originX + dxCm)));
+        const ny = Math.max(0, Math.min(800 - drag.heightCm, Math.round(drag.originY + dyCm)));
         drag.lastX = nx;
         drag.lastY = ny;
       } else {
-        const b = bbox(drag.room.polygon);
-        let nx = Math.round((drag.originX + dxCm) / 10) * 10;
-        let ny = Math.round((drag.originY + dyCm) / 10) * 10;
-        nx = Math.min(Math.max(nx, b.x1), b.x2);
-        ny = Math.min(Math.max(ny, b.y1), b.y2);
-        if (!pointInPolygon(nx, ny, drag.room.polygon)) return;
+        const nx = Math.max(0, Math.min(1200, Math.round(drag.originX + dxCm)));
+        const ny = Math.max(0, Math.min(800, Math.round(drag.originY + dyCm)));
         drag.lastX = nx;
         drag.lastY = ny;
       }
@@ -1129,15 +1502,20 @@ export function Scene3D(props: Props) {
       markers.current.clear();
       furnitureMeshes.current.clear();
       lightPointsRef.current.clear();
+      lightEffectsRef.current.clear();
       hemiLightRef.current = null;
       sunLightRef.current = null;
+      scene.environment = null;
+      envRT.dispose();
+      sceneRef.current = null;
+      sunAnchorRef.current = null;
       roomVisuals.current.clear();
       labels.current = [];
       if (labelsHostRef.current) labelsHostRef.current.innerHTML = "";
     };
     // 仅在房间/家具/设备身份变化时重建；状态与选中由下方 effect 更新
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomSig, deviceSig, furnitureSig, typeSig]);
+  }, [roomSig, deviceSig, furnitureSig, typeSig, openingSig]);
 
   // 选中房间/设备时只更新颜色与标记，不重建相机
   useEffect(() => {
@@ -1170,10 +1548,18 @@ export function Scene3D(props: Props) {
       marker.model?.scale.setScalar(active ? 1.12 : 1);
     }
     for (const [id, mesh] of furnitureMeshes.current) {
-      const material = mesh.material as THREE.MeshStandardMaterial;
       const active = id === selectedFurniture;
-      material.emissive.set(active ? accentSoft : 0x000000);
-      material.emissiveIntensity = active ? 0.22 : 0;
+      mesh.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh) return;
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const item of mats) {
+          const material = item as THREE.MeshStandardMaterial;
+          if (!material || !("emissive" in material)) continue;
+          material.emissive.set(active ? accentSoft : 0x000000);
+          material.emissiveIntensity = active ? 0.22 : 0;
+        }
+      });
     }
   }, [selectedRoom, selectedDevice, selectedFurniture]);
 
@@ -1194,8 +1580,28 @@ export function Scene3D(props: Props) {
       material.emissiveIntensity = on && !offline ? 0.35 : 0;
       marker.ring.visible = on && !offline;
     }
-    applySceneLighting(devices, hemiLightRef.current, sunLightRef.current, lightPointsRef.current, markers.current);
-  }, [devices]);
+    applySceneLighting({
+      devices,
+      hemi: hemiLightRef.current,
+      sun: sunLightRef.current,
+      points: lightPointsRef.current,
+      markers: markers.current,
+      hour: timeOfDay,
+      scene: sceneRef.current,
+      sunAnchor: sunAnchorRef.current,
+      dayBg: dayBgRef.current,
+      effects: lightEffectsRef.current,
+    });
+  }, [devices, timeOfDay]);
+
+  // 实时同步当前时间（独立开关，每秒跟随系统时钟刷新光照时间）
+  useEffect(() => {
+    if (!liveSync) return;
+    const sync = () => setTimeOfDay(currentTimeOfDay());
+    sync();
+    const id = window.setInterval(sync, 1000);
+    return () => window.clearInterval(id);
+  }, [liveSync]);
 
   const selectedRoomData = rooms.find((r) => r.id === selectedRoom) ?? null;
   const selectedDeviceData = devices.find((d) => d.id === selectedDevice) ?? null;
@@ -1233,13 +1639,6 @@ export function Scene3D(props: Props) {
     }
   };
 
-  const furnitureAngleFits = (item: Furniture, angle: number) => {
-    const room = rooms.find((r) => r.id === item.roomId);
-    const type = types.find((t) => t.id === item.typeId);
-    if (!room) return false;
-    return furnitureFitsRoom(room, item.x, item.y, type?.w ?? 80, type?.h ?? 60, angle);
-  };
-
   const commitAngle = (raw?: number) => {
     if (!canRotate) return;
     const value = raw ?? draftAngle;
@@ -1247,11 +1646,6 @@ export function Scene3D(props: Props) {
     const angle = normalizeAngle(value);
     setDraftAngle(null);
     if (selectedFurnitureData) {
-      if (!furnitureAngleFits(selectedFurnitureData, angle)) {
-        const mesh = furnitureMeshes.current.get(selectedFurnitureData.id);
-        if (mesh) mesh.rotation.y = (selectedFurnitureData.rotation * Math.PI) / 180;
-        return;
-      }
       void props.onRotateFurniture(selectedFurnitureData.id, angle);
     } else if (selectedDeviceData) {
       void props.onRotateDevice(selectedDeviceData.id, angle);
@@ -1278,9 +1672,6 @@ export function Scene3D(props: Props) {
         const f = furniture.find((item) => item.id === selectedFurniture);
         if (!f) return;
         const next = normalizeAngle(f.rotation + delta);
-        const room = rooms.find((r) => r.id === f.roomId);
-        const type = types.find((t) => t.id === f.typeId);
-        if (!room || !furnitureFitsRoom(room, f.x, f.y, type?.w ?? 80, type?.h ?? 60, next)) return;
         ev.preventDefault();
         void props.onRotateFurniture(f.id, next);
       } else if (selectedDevice) {
@@ -1332,6 +1723,20 @@ export function Scene3D(props: Props) {
           </div>
         )}
         <p className="scene3d-tip">拖动空白旋转视角 · 拖动设备或家具移动 · 选中后 Q/E 每次转 5°（Shift 转 1°）· 可用角度滑块精细旋转 · Esc 退出</p>
+        <div className="scene3d-time-row" title="光照时间会实时影响太阳、天空和阴影">
+          <span>光照时间</span>
+          <input type="range" min={0} max={24} step={0.25} value={Number(timeOfDay.toFixed(2))}
+            onChange={(e) => { setLiveSync(false); setTimeOfDay(Number(e.target.value)); }}
+            aria-label="光照时间" />
+          <b>{liveSync ? formatClockSeconds(timeOfDay) : formatClock(timeOfDay)}</b>
+          <button className="icon-btn text" onClick={() => setTimeOfDay(currentTimeOfDay())}
+            title="将光照时间设置为当前时间（仅同步一次）">同步当前</button>
+          <label className="scene3d-live-sync" title="开启后光照时间每秒跟随系统当前时间刷新">
+            <input type="checkbox" checked={liveSync}
+              onChange={(e) => { setLiveSync(e.target.checked); if (e.target.checked) setTimeOfDay(currentTimeOfDay()); }} />
+            <span>{liveSync ? "实时同步中" : "实时同步当前时间"}</span>
+          </label>
+        </div>
       </div>
       <div className="scene3d-actions">
         <button className="icon-btn text" onClick={() => resetRef.current()}>视角复位</button>

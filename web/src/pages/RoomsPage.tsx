@@ -255,6 +255,7 @@ export function RoomsPage(props: Props) {
                   devices={floorDevices}
                   furniture={floorFurniture}
                   types={types}
+                  openings={floorOpenings}
                   selectedRoom={selectedRoom}
                   selectedDevice={selectedDevice}
                   selectedFurniture={selectedFurniture}

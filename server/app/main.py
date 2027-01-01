@@ -229,6 +229,8 @@ class DevicePatch(BaseModel):
     x: float | None = None
     y: float | None = None
     rotation: float | None = None
+    # 3D 沙盘自由拖拽：true 时跳过按房间边界的落点校验
+    free: bool = False
 
 
 class FurnitureTypeIn(BaseModel):
@@ -287,6 +289,7 @@ class FurniturePatch(BaseModel):
     y: float | None = None
     rotation: int | None = None
     deviceId: str | None = None
+    free: bool = False
 
 
 STATUS = {"DEVICE_NOT_FOUND": 404, "CAPABILITY_UNSUPPORTED": 400,

@@ -618,7 +618,7 @@ class InventoryService:
             y = _number(data["y"]) if data.get("y") is not None else current.get("y")
             if x is None or y is None:
                 raise DomainError("INVALID_GEOMETRY", "设备位置需要同时提供 x 和 y")
-            if not _point_in_polygon(x, y, room["polygon"]):
+            if not data.get("free") and not _point_in_polygon(x, y, room["polygon"]):
                 raise DomainError("DEVICE_OUT_OF_ROOM", "设备位置超出房间范围", 400)
             patch["x"] = x
             patch["y"] = y
@@ -757,8 +757,16 @@ class InventoryService:
         x = _number(data["x"]) if data.get("x") is not None else current["x"]
         y = _number(data["y"]) if data.get("y") is not None else current["y"]
         rotation = data["rotation"] if data.get("rotation") is not None else current["rotation"]
-        x, y, rotation = self._geometry(x, y, rotation, furniture_type, room["polygon"])
+        if data.get("free"):
+            # 3D 沙盘自由拖拽：跳过"必须落在房间多边形内"的校验，只校验旋转角合法性
+            rotation_value = 0 if rotation is None else rotation
+            if isinstance(rotation_value, bool) or not isinstance(rotation_value, int):
+                raise DomainError("INVALID_GEOMETRY", "旋转角必须是整数")
+            rotation = rotation_value % 360
+        else:
+            x, y, rotation = self._geometry(x, y, rotation, furniture_type, room["polygon"])
         patch = dict(data)
+        patch.pop("free", None)
         patch.update({"x": x, "y": y, "rotation": rotation, "roomId": room_id})
         if "name" in data:
             patch["name"] = _name(data["name"], "家具名称")

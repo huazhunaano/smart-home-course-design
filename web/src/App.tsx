@@ -525,7 +525,7 @@ export default function App() {
     if (!before) return;
     setDevices((prev) => prev.map((d) => (d.id === id ? { ...d, x, y } : d)));
     try {
-      await api.updateDevice(id, { x, y });
+      await api.updateDevice(id, { x, y, free: true });
     } catch (e: any) {
       setDevices((prev) => prev.map((d) => (d.id === id ? before : d)));
       notify(String(e?.message || e), true);
