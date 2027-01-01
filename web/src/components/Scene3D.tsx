@@ -102,6 +102,7 @@ const FURNITURE_MODEL_BY_ICON: Record<string, string> = {
   desk: "desk.glb",
   nightstand: "nightstand.glb",
 };
+// 家具高度（米）：真实尺寸按 1.2m 剖切墙高封顶，避免衣柜、床头板穿出墙体
 const FURNITURE_MODEL_H: Record<string, number> = {
   sofa: 0.84,
   bed_double: 1.02,
@@ -112,6 +113,10 @@ const FURNITURE_MODEL_H: Record<string, number> = {
   desk: 0.72,
   nightstand: 0.5,
 };
+const FURNITURE_HEIGHT_CAP = WALL_H - 0.08;
+const FURNITURE_H: Record<string, number> = Object.fromEntries(
+  Object.entries(FURNITURE_MODEL_H).map(([key, value]) => [key, Math.min(value, FURNITURE_HEIGHT_CAP)]),
+);
 const PROP_BASE = `${import.meta.env.BASE_URL}models/furniture/`;
 const propModelCache = new Map<string, Promise<THREE.Group>>();
 /** 家具、门、窗等沙盘道具模型加载（含缓存） */
@@ -173,17 +178,6 @@ function wallAnchor(room: Room, xCm: number, yCm: number, inset = 0.18) {
   nz /= len;
   return { x: bestX + nx * inset, z: bestZ + nz * inset, rot: Math.atan2(nx, nz) };
 }
-
-const FURNITURE_H: Record<string, number> = {
-  sofa: 0.75,
-  bed_double: 0.45,
-  bed_single: 0.45,
-  wardrobe: 1.9,
-  dining_table: 0.72,
-  tv_cabinet: 0.45,
-  desk: 0.72,
-  nightstand: 0.5,
-};
 
 type LayoutHint =
   | { kind: "centroid" }
@@ -261,17 +255,35 @@ function resolveDeviceAnchor(
   spec: ModelSpec | undefined,
 ) {
   if (typeof device.x === "number" && typeof device.y === "number") {
-    return { x: wx(device.x), z: wz(device.y), rot: 0 };
+    const x = wx(device.x);
+    const z = wz(device.y);
+    // 自由拖动后的设备保留落点；壁挂与落地家电朝向房间中心，避免背对/侧对房间
+    if (spec && (spec.mount === "wall" || spec.mount === "floor")) {
+      const [rcx, rcy] = centroid(room.polygon);
+      const nx = wx(rcx) - x;
+      const nz = wz(rcy) - z;
+      const len = Math.hypot(nx, nz);
+      if (len > 0.05) return { x, z, rot: Math.atan2(nx / len, nz / len) };
+    }
+    return { x, z, rot: 0 };
   }
   const hint = DEVICE_LAYOUT[device.id];
-  const [px, py] = hintPoint(hint, room, furniture, types, fallback);
+  let [px, py] = hintPoint(hint, room, furniture, types, fallback);
   if (!spec) return { x: wx(px), z: wz(py), rot: 0 };
-  const wallHugging = spec.mount === "wall" || (spec.mount === "floor" && hint?.kind === "wall");
+  // 未单独登记布局的设备按挂载方式自动归位：吸顶灯居中、落地家电靠墙、机器人留在房间中部
+  if (!hint && spec.mount === "center") {
+    [px, py] = centroid(room.polygon);
+  }
+  const wallHugging = spec.mount === "wall"
+    || (spec.mount === "floor" && (hint?.kind === "wall" || (!hint && device.type !== "robot")));
   if (wallHugging) {
     const inset = spec.mount === "floor"
       ? Math.max(0.18, Math.min(0.34, spec.size * 0.25))
       : 0.18;
     return { ...wallAnchor(room, px, py, inset), wallInset: inset };
+  }
+  if (!hint && spec.mount === "floor") {
+    [px, py] = centroid(room.polygon);
   }
   return { x: wx(px), z: wz(py), rot: 0 };
 }
@@ -288,7 +300,8 @@ function furnitureTopY(device: Device, furniture: Furniture[], types: FurnitureT
       return undefined;
     }
   }
-  return FURNITURE_H[bound.typeId];
+  const t = types.find((item) => item.id === bound.typeId);
+  return FURNITURE_H[t?.icon ?? bound.typeId] ?? 0.65;
 }
 
 type DragObject = { obj: THREE.Object3D; x: number; z: number };
@@ -975,7 +988,8 @@ export function Scene3D(props: Props) {
       const t = typeMap.get(f.typeId);
       const w = (t?.w ?? 80) * CM;
       const d = (t?.h ?? 60) * CM;
-      const h = FURNITURE_H[f.typeId] ?? 0.65;
+      const model = furnitureModelFile(t);
+      const h = FURNITURE_H[model?.key ?? f.typeId] ?? 0.65;
       const holder = new THREE.Group();
       holder.position.set(wx(f.x) + w / 2, 0, wz(f.y) - d / 2);
       holder.rotation.y = (f.rotation * Math.PI) / 180;
@@ -989,7 +1003,6 @@ export function Scene3D(props: Props) {
       scene.add(holder);
       pickables.push(holder);
       furnitureMeshes.current.set(f.id, holder);
-      const model = furnitureModelFile(t);
       if (!model) continue;
       void loadPropModel(model.file).then((source) => {
         if (disposed) return;
@@ -1009,7 +1022,7 @@ export function Scene3D(props: Props) {
             if (mm.transparent) mm.depthWrite = false;
           }
         });
-        const targetH = FURNITURE_MODEL_H[model.key] ?? h;
+        const targetH = FURNITURE_H[model.key] ?? h;
         const bounds = new THREE.Box3().setFromObject(content);
         const size = bounds.getSize(new THREE.Vector3());
         content.scale.set(w / (size.x || 1), targetH / (size.y || 1), d / (size.z || 1));
