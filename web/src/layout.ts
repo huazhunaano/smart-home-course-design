@@ -111,9 +111,23 @@ function nearestInside(poly: number[][], x: number, y: number): [number, number]
   return centroid(poly);
 }
 
+const ICON_CLEAR = 44; // 设备图标最小间距（cm），图标直径约 36
+const DOOR_CLEAR = 55; // 与门图元（含开门弧线）保持的距离（cm）
+const WINDOW_CLEAR = 30; // 与窗图元保持的距离（cm）
+
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (!len2) return Math.hypot(px - x1, py - y1);
+  const t = Math.min(Math.max(((px - x1) * dx + (py - y1) * dy) / len2, 0), 1);
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
 /**
  * 计算每台设备在平面图上的坐标（cm）。
- * 绑定家具的设备取家具中心；其余按房间内序号做网格排布，并裁剪到房间内部。
+ * 绑定家具的设备取家具中心；窗帘落在窗户中点；其余按房间内序号做网格排布并裁剪到房间内部。
+ * 网格落点若与其他图标重叠或压住门/窗图元，按螺旋顺序搜索替代位，避免图标重叠与遮挡门洞。
  */
 export function devicePositions(
   rooms: Room[],
@@ -125,6 +139,26 @@ export function devicePositions(
   const typeMap = new Map(types.map((t) => [t.id, t]));
   const map = new Map<string, [number, number]>();
   const counts = new Map<string, number>();
+  const placedByRoom = new Map<string, [number, number][]>();
+  const pushPlaced = (roomId: string, p: [number, number]) => {
+    const list = placedByRoom.get(roomId) ?? [];
+    list.push(p);
+    placedByRoom.set(roomId, list);
+  };
+  // 网格落点冲突检测：图标间距 + 门/窗图元避让
+  const conflicts = (room: Room, x: number, y: number): boolean => {
+    for (const p of placedByRoom.get(room.id) ?? []) {
+      if (Math.hypot(p[0] - x, p[1] - y) < ICON_CLEAR) return true;
+    }
+    if (openings) {
+      for (const o of openings) {
+        const dist = distToSegment(x, y, o.x1, o.y1, o.x2, o.y2);
+        if (o.kind === "door" && dist < DOOR_CLEAR) return true;
+        if (o.kind === "window" && dist < WINDOW_CLEAR) return true;
+      }
+    }
+    return false;
+  };
   for (const d of devices) {
     if (typeof d.x === "number" && typeof d.y === "number") {
       map.set(d.id, [d.x, d.y]);
@@ -148,15 +182,21 @@ export function devicePositions(
           }
         }
         map.set(d.id, best);
-        continue;
+        pushPlaced(d.roomId, best);
       }
+      continue;
     }
     const bound = furniture.find((f) => f.deviceId === d.id);
     if (bound) {
       const t = typeMap.get(bound.typeId);
-      map.set(d.id, [bound.x + (t?.w ?? 60) / 2, bound.y + (t?.h ?? 60) / 2]);
-      continue;
+      const p: [number, number] = [bound.x + (t?.w ?? 60) / 2, bound.y + (t?.h ?? 60) / 2];
+      map.set(d.id, p);
+      pushPlaced(d.roomId, p);
     }
+  }
+  // 第二遍：网格排布（保持原有槽位顺序），冲突时螺旋搜索替代位
+  for (const d of devices) {
+    if (map.has(d.id)) continue;
     const room = rooms.find((r) => r.id === d.roomId);
     if (!room) continue;
     const i = counts.get(d.roomId) ?? 0;
@@ -167,7 +207,22 @@ export function devicePositions(
     const row = Math.floor(i / 3);
     const x = Math.min(Math.max(cx - 52 + col * 52, b.x1 + 18), b.x2 - 18);
     const y = Math.min(Math.max(cy + 34 + row * 44, b.y1 + 24), b.y2 - 14);
-    map.set(d.id, nearestInside(room.polygon, x, y));
+    let final = nearestInside(room.polygon, x, y);
+    if (conflicts(room, final[0], final[1])) {
+      outer: for (const r of [34, 50, 68, 85, 102, 120, 140]) {
+        for (let a = 0; a < 8; a++) {
+          const ang = (Math.PI / 4) * a;
+          const cx2 = final[0] + Math.cos(ang) * r;
+          const cy2 = final[1] + Math.sin(ang) * r;
+          if (!pointInPolygon(cx2, cy2, room.polygon)) continue;
+          if (conflicts(room, cx2, cy2)) continue;
+          final = [cx2, cy2];
+          break outer;
+        }
+      }
+    }
+    map.set(d.id, final);
+    pushPlaced(d.roomId, final);
   }
   return map;
 }

@@ -337,6 +337,33 @@ function furnitureOverlapsOthers(
   return false;
 }
 
+/** 设备锚点最近的房间墙段（平面图 cm）：t 为沿墙参数 */
+function nearestWallSegment(room: Room, px: number, py: number) {
+  let best: {
+    x1: number; y1: number; x2: number; y2: number;
+    ux: number; uy: number; lenCm: number; t: number;
+  } | null = null;
+  let bestD = Infinity;
+  const poly = room.polygon;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = Math.min(Math.max(((px - x1) * dx + (py - y1) * dy) / len2, 0), 1);
+    const qx = x1 + t * dx;
+    const qy = y1 + t * dy;
+    const d = Math.hypot(px - qx, py - qy);
+    if (d < bestD) {
+      bestD = d;
+      const len = Math.sqrt(len2);
+      best = { x1, y1, x2, y2, ux: dx / len, uy: dy / len, lenCm: len, t: t * len };
+    }
+  }
+  return best;
+}
+
 function furnitureTopY(device: Device, furniture: Furniture[], types: FurnitureType[]): number | undefined {
   const bound = furniture.find((item) => item.deviceId === device.id);
   if (!bound) return undefined;
@@ -786,7 +813,12 @@ export function Scene3D(props: Props) {
     // 视角预设：环视（默认）与俯视
     presetRef.current = (kind) => {
       if (kind === "top") {
-        camera.position.set(target.x, Math.max(span * 0.95, dist * 0.98), target.z + 0.02);
+        // 南侧高角度俯瞰：屏幕方向与 2D 平面图一致（北在上、东在右）
+        camera.position.set(
+          target.x,
+          Math.max(span * 0.85, dist * 0.9),
+          target.z + Math.max(2.2, span * 0.42),
+        );
       } else {
         camera.position.copy(home);
       }
@@ -1138,6 +1170,155 @@ export function Scene3D(props: Props) {
     // 设备标记：只渲染可控设备；传感器不进入 3D
     markers.current.clear();
     const positions = devicePositions(rooms, devices, furniture, types, openings);
+
+    // 门窗在墙段上的占位区间（米，沿墙参数 t）：壁挂/落地设备贴墙时避开门口与窗洞
+    const openingSpans = new Map<string, { kind: string; lo: number; hi: number }[]>();
+    const wallKeyOf = (ax: number, ay: number, bx: number, by: number) => {
+      const a = `${ax.toFixed(1)},${ay.toFixed(1)}`;
+      const b = `${bx.toFixed(1)},${by.toFixed(1)}`;
+      return a < b ? `${a}|${b}` : `${b}|${a}`;
+    };
+    for (const o of openings) {
+      const olen = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
+      if (olen < 1) continue;
+      for (const room of rooms) {
+        const poly = room.polygon;
+        let matched = false;
+        for (let i = 0; i < poly.length && !matched; i++) {
+          const [x1, y1] = poly[i];
+          const [x2, y2] = poly[(i + 1) % poly.length];
+          const lenCm = Math.hypot(x2 - x1, y2 - y1);
+          if (lenCm < 1) continue;
+          const ux = (x2 - x1) / lenCm;
+          const uy = (y2 - y1) / lenCm;
+          const mx = (o.x1 + o.x2) / 2;
+          const my = (o.y1 + o.y2) / 2;
+          const tMid = (mx - x1) * ux + (my - y1) * uy;
+          const perp = Math.abs((mx - x1) * uy - (my - y1) * ux);
+          if (perp > 6 || tMid < 0 || tMid > lenCm) continue;
+          const oux = (o.x2 - o.x1) / olen;
+          const ouy = (o.y2 - o.y1) / olen;
+          if (Math.abs(oux * ux + ouy * uy) < 0.98) continue;
+          const t1 = (o.x1 - x1) * ux + (o.y1 - y1) * uy;
+          const ta = (o.x1 - x1) * ux + (o.y1 - y1) * uy;
+          const tb = (o.x2 - x1) * ux + (o.y2 - y1) * uy;
+          const lo = Math.max(0, Math.min(ta, tb)) * CM;
+          const hi = Math.min(lenCm, Math.max(ta, tb)) * CM;
+          const key = wallKeyOf(x1, y1, x2, y2);
+          const list = openingSpans.get(key) ?? [];
+          list.push({ kind: o.kind, lo, hi });
+          openingSpans.set(key, list);
+          matched = true;
+        }
+      }
+    }
+    const occupiedByWall = new Map<string, { t: number; half: number }[]>();
+    // 贴墙设备避让：门始终避开；窗仅在设备竖直区间与其相交时避开；同墙设备保持间距；
+    // 最近墙放不下（如冰箱避窗）时按距离尝试其余墙段，拖拽定位的设备不跨墙
+    const shiftAnchorIfBlocked = (
+      device: Device,
+      spec: ModelSpec,
+      anchor: { x: number; z: number; rot: number; wallInset?: number },
+      room: Room,
+    ) => {
+      if (device.type === "curtain" || spec.mount === "center") return anchor;
+      const px = anchor.x / CM;
+      const py = -anchor.z / CM;
+      const hasXY = typeof device.x === "number" && typeof device.y === "number";
+      const vLo = spec.mount === "wall" ? (spec.y ?? 0.8) - spec.size / 2 : 0;
+      const vHi = spec.mount === "wall" ? (spec.y ?? 0.8) + spec.size / 2 : spec.size * 0.95;
+      const margin = spec.size / 2 + 0.12;
+      const half = spec.size / 2;
+      const blocked = (v: number, spans: { lo: number; hi: number }[]) =>
+        spans.some((sp) => v > sp.lo && v < sp.hi);
+      // 墙段按与设备的垂直距离排序，最近的先试
+      const poly = room.polygon;
+      const walls: {
+        x1: number; y1: number; x2: number; y2: number;
+        ux: number; uy: number; lenCm: number; t: number;
+        dist: number; key: string;
+      }[] = [];
+      for (let i = 0; i < poly.length; i++) {
+        const [x1, y1] = poly[i];
+        const [x2, y2] = poly[(i + 1) % poly.length];
+        const lenCm = Math.hypot(x2 - x1, y2 - y1);
+        if (lenCm < 60) continue;
+        const ux = (x2 - x1) / lenCm;
+        const uy = (y2 - y1) / lenCm;
+        const t = Math.min(Math.max((px - x1) * ux + (py - y1) * uy, 0), lenCm);
+        const qx = x1 + ux * t;
+        const qy = y1 + uy * t;
+        walls.push({
+          x1, y1, x2, y2, ux, uy, lenCm, t,
+          dist: Math.hypot(px - qx, py - qy),
+          key: wallKeyOf(x1, y1, x2, y2),
+        });
+      }
+      walls.sort((a, b) => a.dist - b.dist);
+      if (!walls.length || walls[0].dist > 45) return anchor; // 不贴墙的设备不参与
+      for (let wi = 0; wi < walls.length; wi++) {
+        const seg = walls[wi];
+        if (wi > 0 && hasXY) break; // 拖拽定位的设备不跨墙
+        const spans: { lo: number; hi: number }[] = [];
+        for (const item of openingSpans.get(seg.key) ?? []) {
+          const hitsWindow = item.kind === "window"
+            && vHi > WINDOW_SILL - 0.05 && vLo < WINDOW_TOP + 0.05;
+          if (item.kind === "door" || hitsWindow) {
+            spans.push({ lo: item.lo - margin, hi: item.hi + margin });
+          }
+        }
+        for (const o of occupiedByWall.get(seg.key) ?? []) {
+          spans.push({ lo: o.t - o.half - margin, hi: o.t + o.half + margin });
+        }
+        const loLimit = Math.max(0.3, half);
+        const hiLimit = Math.max(loLimit, seg.lenCm * CM - 0.3 - half);
+        const t0 = Math.min(hiLimit, Math.max(loLimit, seg.t * CM));
+        if (!blocked(t0, spans)) {
+          if (wi === 0) return anchor; // 当前墙无需调整，保持原布局
+          break; // 其他墙第一个位置即可用，但仅在主墙放不下时才会走到这里
+        }
+        const cands: number[] = [loLimit, hiLimit];
+        for (const sp of spans) cands.push(sp.lo, sp.hi);
+        cands.sort((a, b) => Math.abs(a - t0) - Math.abs(b - t0));
+        let moved: number | null = null;
+        for (const c of cands) {
+          const cand = Math.min(hiLimit, Math.max(loLimit, c));
+          if (!blocked(cand, spans)) {
+            moved = cand;
+            break;
+          }
+        }
+        if (moved === null) continue; // 这面墙放不下，尝试下一面
+        const list = occupiedByWall.get(seg.key) ?? [];
+        list.push({ t: moved, half });
+        occupiedByWall.set(seg.key, list);
+        const tx = seg.x1 + seg.ux * (moved / CM);
+        const ty = seg.y1 + seg.uy * (moved / CM);
+        if (wi === 0) {
+          // 同墙平移：保持与墙的原始距离和朝向
+          const offX = px - (seg.x1 + seg.ux * seg.t);
+          const offY = py - (seg.y1 + seg.uy * seg.t);
+          return { ...anchor, x: wx(tx) + offX * CM, z: wz(ty) - offY * CM };
+        }
+        // 跨墙：放到新墙内侧并朝向房间中心
+        const [rcx, rcy] = centroid(room.polygon);
+        let nx = wx(rcx) - wx(tx);
+        let nz = wz(rcy) - wz(ty);
+        const nl = Math.hypot(nx, nz) || 1;
+        nx /= nl;
+        nz /= nl;
+        const inset = anchor.wallInset
+          ?? (spec.mount === "wall" ? 0.18 : Math.max(0.18, Math.min(0.34, spec.size * 0.25)));
+        return {
+          ...anchor,
+          x: wx(tx) + nx * inset,
+          z: wz(ty) + nz * inset,
+          rot: Math.atan2(nx, nz),
+          wallInset: inset,
+        };
+      }
+      return anchor;
+    };
     const poleGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.55, 10);
     const ballGeo = new THREE.SphereGeometry(1, 18, 12);
     const ringGeo = new THREE.RingGeometry(0.12, 0.16, 28);
@@ -1360,7 +1541,8 @@ export function Scene3D(props: Props) {
       if (!room) continue;
       const basePos = positions.get(d.id) ?? centroid(room.polygon);
       const { kind, spec } = modelFor(d);
-      const anchor = resolveDeviceAnchor(d, room, furniture, types, basePos, spec);
+      const rawAnchor = resolveDeviceAnchor(d, room, furniture, types, basePos, spec);
+      const anchor = spec ? shiftAnchorIfBlocked(d, spec, rawAnchor, room) : rawAnchor;
       const x = anchor.x;
       const z = anchor.z;
       const active = d.id === selectedDevice;
