@@ -1,5 +1,8 @@
 import type { Device, Furniture, FurnitureType, Room } from "./types";
 
+/** 家具库拖拽到平面图时使用的自定义 MIME 类型 */
+export const FURNITURE_DRAG_TYPE = "application/x-smarthome-furniture";
+
 /** 点是否在多边形内（边界算在内） */
 export function pointInPolygon(x: number, y: number, poly: number[][]): boolean {
   const n = poly.length;

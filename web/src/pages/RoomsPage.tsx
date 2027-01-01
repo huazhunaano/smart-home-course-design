@@ -6,6 +6,7 @@ import { DevicePanel } from "../components/DevicePanel";
 import { EnvChart } from "../components/EnvChart";
 import { FloorPlan } from "../components/FloorPlan";
 import { AddDialog } from "../components/AddDialog";
+import { promptAction } from "../components/ConfirmDialog";
 
 const Scene3D = lazy(() => import("../components/Scene3D").then((m) => ({ default: m.Scene3D })));
 
@@ -55,7 +56,9 @@ type Props = {
   onRotateFurniture: (id: string) => void;
   onDeleteFurniture: (id: string) => void;
   onAddFurniture: (typeId: string, roomId: string) => Promise<void>;
+  onDropFurniture: (typeId: string, roomId: string, x: number, y: number) => Promise<void>;
   onAddDevice: (type: string, name: string, roomId: string) => Promise<void>;
+  notify: (text: string, bad?: boolean) => void;
   onCommand: (deviceId: string, capability: string, value: unknown, requestId?: string) => Promise<void>;
   onRetry: () => void;
   onReconnect: (deviceId: string) => void;
@@ -128,8 +131,13 @@ export function RoomsPage(props: Props) {
             {isAdmin && (
               <>
                 <button className="floor-add" title="新增楼层"
-                  onClick={() => {
-                    const name = window.prompt("新楼层名称，例如：三层");
+                  onClick={async () => {
+                    const name = await promptAction({
+                      title: "新增楼层",
+                      label: "楼层名称",
+                      placeholder: "例如：三层",
+                      confirmText: "创建",
+                    });
                     if (name?.trim()) props.onAddFloor(name.trim());
                   }}>+ 楼层</button>
                 <button className="floor-add danger" title="仅空楼层可删除"
@@ -299,6 +307,8 @@ export function RoomsPage(props: Props) {
                 onEnter3D={props.onEnter3D}
                 matchedIds={matchedIds}
                 searching={searching}
+                onDropFurniture={props.onDropFurniture}
+                onDropNotice={props.notify}
               />
             )}
           </div>
@@ -378,6 +388,7 @@ export function RoomsPage(props: Props) {
           onClose={() => setAddOpen(false)}
           onAddFurniture={props.onAddFurniture}
           onAddDevice={props.onAddDevice}
+          onDragFurnitureStart={() => setAddOpen(false)}
         />
       )}
     </div>

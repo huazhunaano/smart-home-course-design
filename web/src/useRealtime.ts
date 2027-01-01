@@ -17,10 +17,13 @@ export function useRealtime(onMessage: (msg: any) => void, enabled = true): bool
 
     const connect = () => {
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      const token = getToken();
-      const query = token ? `?token=${encodeURIComponent(token)}` : "";
-      ws = new WebSocket(`${proto}://${location.host}/ws/state${query}`);
-      ws.onopen = () => setOnline(true);
+      // 令牌通过连接建立后的首帧发送，避免出现在 URL 与访问日志中
+      ws = new WebSocket(`${proto}://${location.host}/ws/state`);
+      ws.onopen = () => {
+        const token = getToken();
+        ws?.send(JSON.stringify({ type: "auth", token: token ?? "" }));
+        setOnline(true);
+      };
       ws.onclose = () => {
         setOnline(false);
         if (!stopped) timer = window.setTimeout(connect, 2000);

@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { CustomScene, Device, DeviceType, Room, Scene } from "../types";
 import { SceneIcon } from "../components/icons";
 import { SceneWizard } from "../components/SceneWizard";
+import { confirmAction } from "../components/ConfirmDialog";
 
 type Props = {
   rooms: Room[];
@@ -29,7 +30,13 @@ export function ScenesPage(props: Props) {
   const customEntries = Object.entries(customScenes);
 
   const remove = async (id: string, name: string) => {
-    if (!window.confirm(`删除自定义场景「${name}」？`)) return;
+    const ok = await confirmAction({
+      title: "删除自定义场景",
+      message: `删除自定义场景「${name}」？`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteCustomScene(id);
       await onReload();

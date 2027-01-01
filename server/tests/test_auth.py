@@ -32,11 +32,18 @@ def test_status_and_login(client, auth_on):
 
 def test_write_requires_token(client, auth_on):
     assert client.post("/api/rooms", json=_room_body()).status_code == 401
-    assert client.get("/api/rooms").status_code == 200
+    # 只读接口同样要求登录，避免未授权读取户型、设备与配置
+    assert client.get("/api/rooms").status_code == 401
+    assert client.get("/api/devices").status_code == 401
+    assert client.get("/api/config").status_code == 401
+    # 健康检查与鉴权状态保持公开
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/auth/status").status_code == 200
 
     token = client.post("/api/auth/login", json={
         "username": "root", "password": auth.DEFAULT_PASSWORD}).json()["token"]
     headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/rooms", headers=headers).status_code == 200
     created = client.post("/api/rooms", json=_room_body(), headers=headers)
     assert created.status_code == 201
     room_id = created.json()["id"]
@@ -52,12 +59,70 @@ def test_expired_token_is_rejected(client, auth_on):
 
 def test_websocket_requires_valid_token(client, auth_on):
     with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("/ws/state?token=bad") as ws:
+        with client.websocket_connect("/ws/state") as ws:
+            ws.send_json({"type": "auth", "token": "bad"})
             ws.receive_text()
 
+    # 旧式 URL 查询串令牌不再作为鉴权凭据
     token, _ = auth.create_token()
-    with client.websocket_connect(f"/ws/state?token={token}") as ws:
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/ws/state?token={token}") as ws:
+            ws.send_json({"type": "hello"})
+            ws.receive_text()
+
+    with client.websocket_connect("/ws/state") as ws:
+        ws.send_json({"type": "auth", "token": token})
         assert ws.receive_json()["type"] == "hello"
+
+
+def test_login_rate_limited_after_failures(client, auth_on):
+    auth.reset_login_throttle()
+    bad = {"username": "root", "password": "definitely-wrong"}
+    for _ in range(auth.MAX_LOGIN_FAILURES):
+        assert client.post("/api/auth/login", json=bad).status_code == 401
+    blocked = client.post("/api/auth/login", json={
+        "username": "root", "password": auth.DEFAULT_PASSWORD})
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"]["error"] == "AUTH_LOCKED"
+    # 不同账号 / 来源不受同一计数影响
+    other = client.post("/api/auth/login", json={
+        "username": "user", "password": auth.DEFAULT_PASSWORD})
+    assert other.status_code == 200
+    auth.reset_login_throttle()
+    ok = client.post("/api/auth/login", json={
+        "username": "root", "password": auth.DEFAULT_PASSWORD})
+    assert ok.status_code == 200
+    auth.reset_login_throttle()
+
+
+def test_change_password_revokes_old_tokens(client, auth_on):
+    _, headers = _login(client, auth.DEFAULT_USERNAME)
+    weak = client.post("/api/auth/change-password",
+                       json={"oldPassword": auth.DEFAULT_PASSWORD, "newPassword": "123456"},
+                       headers=headers)
+    assert weak.status_code == 400 and weak.json()["detail"]["error"] == "WEAK_PASSWORD"
+    assert client.post("/api/auth/change-password", json={
+        "oldPassword": "wrong", "newPassword": "NewPass123"}).status_code == 401
+
+    new_password = "SmartHome2026"
+    changed = client.post("/api/auth/change-password", headers=headers,
+                          json={"oldPassword": auth.DEFAULT_PASSWORD, "newPassword": new_password})
+    assert changed.status_code == 200 and changed.json()["relogin"] is True
+    # 改密后旧令牌立即失效
+    assert client.get("/api/rooms", headers=headers).status_code == 401
+    assert client.post("/api/auth/login", json={
+        "username": auth.DEFAULT_USERNAME, "password": auth.DEFAULT_PASSWORD}).status_code == 401
+    fresh = client.post("/api/auth/login", json={
+        "username": auth.DEFAULT_USERNAME, "password": new_password})
+    assert fresh.status_code == 200
+    assert "usingDefaultPassword" in client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {fresh.json()['token']}"}).json()
+    # 通过仓储层把测试账号口令恢复为默认值，避免影响同会话的其他用例
+    from app import auth as auth_mod
+    from app import main as app_main
+    app_main.repo.update_password(auth.DEFAULT_USERNAME,
+                                  auth_mod.hash_password(auth.DEFAULT_PASSWORD))
+    auth.reset_login_throttle()
 
 
 def _login(client, username):

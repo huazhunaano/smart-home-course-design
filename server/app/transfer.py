@@ -181,7 +181,13 @@ def validate_snapshot(repo, data: dict) -> dict:
         if not (TYPE_SIZE_MIN <= w <= TYPE_SIZE_MAX and TYPE_SIZE_MIN <= h <= TYPE_SIZE_MAX):
             _err(errors, row, "w/h", f"宽度与深度需在 {TYPE_SIZE_MIN}–{TYPE_SIZE_MAX}")
             continue
-        type_map[tid] = {"id": tid, "name": name.strip(), "w": w, "h": h}
+        icon = item.get("icon")
+        if icon is None or icon == "":
+            icon = type_map.get(tid, {}).get("icon") or "generic"
+        if not isinstance(icon, str) or not re.match(r"^[a-z0-9_-]{1,24}$", icon):
+            _err(errors, row, "icon", "图标标识只能包含小写字母、数字、下划线和连字符")
+            continue
+        type_map[tid] = {"id": tid, "name": name.strip(), "w": w, "h": h, "icon": icon}
         types_out.append(type_map[tid])
 
     device_map = {d["id"]: d for d in repo.list_devices()}

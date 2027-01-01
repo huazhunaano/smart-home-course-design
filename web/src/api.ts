@@ -139,6 +139,10 @@ export const api = {
     ),
 
   authStatus: () => req<{ required: boolean; configured: boolean }>("/api/auth/status"),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    req<{ ok: boolean; relogin: boolean }>("/api/auth/change-password", {
+      method: "POST", body: JSON.stringify({ oldPassword, newPassword }),
+    }),
   login: (username: string, password: string) =>
     req<{ required: boolean; token: string | null; expiresAt: number | null;
           username?: string; displayName?: string; role?: "admin" | "user" }>(
@@ -221,9 +225,9 @@ export const api = {
       `/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteDevice: (id: string) => req(`/api/devices/${id}`, { method: "DELETE" }),
 
-  addFurnitureType: (body: { name: string; w: number; h: number }) =>
+  addFurnitureType: (body: { name: string; w: number; h: number; icon?: string }) =>
     req<FurnitureType>("/api/furniture-types", { method: "POST", body: JSON.stringify(body) }),
-  updateFurnitureType: (id: string, body: Partial<{ name: string; w: number; h: number }>) =>
+  updateFurnitureType: (id: string, body: Partial<{ name: string; w: number; h: number; icon: string }>) =>
     req<FurnitureType>(`/api/furniture-types/${id}`, {
       method: "PATCH",
       body: JSON.stringify(body),

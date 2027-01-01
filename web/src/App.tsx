@@ -7,6 +7,8 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { PerfMeter } from "./components/PerfMeter";
 import { QuickActionOverlay } from "./components/QuickActionOverlay";
+import { ChangePasswordDialog } from "./components/ChangePasswordDialog";
+import { DialogHost, confirmAction } from "./components/ConfirmDialog";
 import { HomePage } from "./pages/HomePage";
 import { RoomsPage } from "./pages/RoomsPage";
 import { ScenesPage } from "./pages/ScenesPage";
@@ -71,6 +73,7 @@ export default function App() {
   const [view3d, setView3d] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
   const [authState, setAuthState] = useState<"checking" | "required" | "ready">("checking");
   const [authRequired, setAuthRequired] = useState(false);
   const [authConfigured, setAuthConfigured] = useState(true);
@@ -292,7 +295,13 @@ export default function App() {
       notify(`楼层「${floor.name}」还有 ${floor.roomCount} 个房间，请先删除或迁移房间`, true);
       return;
     }
-    if (!window.confirm(`删除空楼层「${floor.name}」？`)) return;
+    const ok = await confirmAction({
+      title: "删除楼层",
+      message: `删除空楼层「${floor.name}」？此操作不可撤销。`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteFloor(floorId);
       await loadAll();
@@ -303,7 +312,12 @@ export default function App() {
   };
 
   const onApplyTemplate = async () => {
-    if (!window.confirm("应用真实户型模板会替换房间轮廓、门窗与家具位置（保留设备与账号），是否继续？")) return;
+    const ok = await confirmAction({
+      title: "应用真实户型",
+      message: "应用真实户型模板会替换房间轮廓、门窗与家具位置（保留设备与账号），是否继续？",
+      confirmText: "应用模板",
+    });
+    if (!ok) return;
     try {
       const res = await api.applyTemplate();
       await loadAll();
@@ -317,7 +331,13 @@ export default function App() {
     if (!selectedRoomData) return;
     const name = selectedRoomData.name;
     const mergeHint = selectedRoomData.parentId ? "，划分出的区域会并回父房间" : "";
-    if (!window.confirm(`删除房间「${name}」？房间内不能有设备或家具${mergeHint}。`)) return;
+    const ok = await confirmAction({
+      title: "删除房间",
+      message: `删除房间「${name}」？房间内不能有设备或家具${mergeHint}。`,
+      confirmText: "删除房间",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const res = await api.deleteRoom(selectedRoomData.id);
       await loadAll();
@@ -452,7 +472,15 @@ export default function App() {
     const body: Partial<Furniture> = { name: patch.name };
     if (roomChanged) {
       const bound = current.deviceId ? devices.find((d) => d.id === current.deviceId) : null;
-      if (bound && !window.confirm(`换房会解除与设备「${bound.name}」的绑定，是否继续？`)) return;
+      if (bound) {
+        const ok = await confirmAction({
+          title: "更换房间",
+          message: `换房会解除与设备「${bound.name}」的绑定，是否继续？`,
+          confirmText: "继续换房",
+          danger: true,
+        });
+        if (!ok) return;
+      }
       const room = rooms.find((r) => r.id === patch.roomId);
       const type = types.find((t) => t.id === current.typeId);
       if (!room || !type) {
@@ -545,6 +573,23 @@ export default function App() {
     }
   };
 
+  const onDropFurniture = async (typeId: string, roomId: string, x: number, y: number) => {
+    const type = types.find((t) => t.id === typeId);
+    if (!type) return;
+    try {
+      const created = await api.addFurniture({ roomId, typeId, name: type.name, x, y });
+      setFurniture((prev) => [...prev, created]);
+      const target = rooms.find((r) => r.id === roomId);
+      if (target) setSelectedFloor(target.floorId ?? "F1");
+      setSelectedRoom(roomId);
+      setSelectedFurniture(created.id);
+      setSelectedDevice(null);
+      notify(`已把「${created.name}」放到「${target?.name ?? roomId}」`);
+    } catch (e: any) {
+      notify(String(e?.message || e), true);
+    }
+  };
+
   const onAddDevice = async (type: string, name: string, roomId: string) => {
     try {
       const created = await api.addDevice({ roomId, type, name: name || undefined });
@@ -578,7 +623,13 @@ export default function App() {
     if (!f) return;
     const bound = f.deviceId ? devices.find((d) => d.id === f.deviceId) : null;
     const extra = bound ? `，同时解绑设备「${bound.name}」` : "";
-    if (!window.confirm(`删除家具「${f.name}」？${extra}`)) return;
+    const ok = await confirmAction({
+      title: "删除家具",
+      message: `删除家具「${f.name}」？${extra}`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteFurniture(id);
       setFurniture((prev) => prev.filter((x) => x.id !== id));
@@ -709,7 +760,14 @@ export default function App() {
             </div>
           </div>
           {authRequired && (
-            <button className="ghost-btn" onClick={logout}>退出</button>
+            <>
+              <button className={user?.usingDefaultPassword ? "ghost-btn warn" : "ghost-btn"}
+                onClick={() => setPwdOpen(true)}
+                title={user?.usingDefaultPassword ? "当前仍在使用默认口令，点击修改" : "修改登录密码"}>
+                {user?.usingDefaultPassword ? "修改默认密码" : "修改密码"}
+              </button>
+              <button className="ghost-btn" onClick={logout}>退出</button>
+            </>
           )}
         </div>
       </header>
@@ -776,7 +834,9 @@ export default function App() {
             onRotateFurniture={onRotateFurniture}
             onDeleteFurniture={onDeleteFurniture}
             onAddFurniture={onAddFurniture}
+            onDropFurniture={onDropFurniture}
             onAddDevice={onAddDevice}
+            notify={notify}
             onCommand={onCommand}
             onRetry={onRetry}
             onReconnect={onReconnect}
@@ -812,6 +872,22 @@ export default function App() {
       )}
 
       {toast && <div className={toast.bad ? "toast bad" : "toast"}>{toast.text}</div>}
+
+      <DialogHost />
+
+      {pwdOpen && (
+        <ChangePasswordDialog
+          username={user?.username ?? ""}
+          usingDefault={!!user?.usingDefaultPassword}
+          onClose={() => setPwdOpen(false)}
+          onChanged={() => {
+            setPwdOpen(false);
+            setToken(null);
+            setUser(null);
+            setAuthState("required");
+          }}
+        />
+      )}
 
       {manageOpen && isAdmin && (
         <ManageDialog

@@ -63,6 +63,42 @@ TYPE_NAMES = {
     "washer": "洗衣机",
 }
 
+# 设备类型展示元数据：icon 供平面图/列表/面板图标，model 供 3D 沙盘模型。
+# 新增类型只需在 TYPE_CAPS 登记；未在此登记则回退通用图标（generic）与无 3D 模型，
+# 前端无需为新增类型改代码。
+TYPE_META = {
+    "light": {"icon": "light", "model": "light-ceiling"},
+    "lock": {"icon": "lock", "model": "lock"},
+    "ac": {"icon": "ac", "model": "ac"},
+    "curtain": {"icon": "curtain", "model": "curtain"},
+    "thsensor": {"icon": "thsensor", "model": None},
+    "presence": {"icon": "presence", "model": None},
+    "lux": {"icon": "lux", "model": None},
+    "tv": {"icon": "tv", "model": "tv"},
+    "purifier": {"icon": "purifier", "model": "purifier"},
+    "robot": {"icon": "robot", "model": "robot"},
+    "speaker": {"icon": "speaker", "model": "speaker"},
+    "hood": {"icon": "hood", "model": "hood"},
+    "dishwasher": {"icon": "dishwasher", "model": "dishwasher"},
+    "ricecooker": {"icon": "ricecooker", "model": "ricecooker"},
+    "fridge": {"icon": "fridge", "model": "fridge"},
+    "smoke": {"icon": "smoke", "model": None},
+    "socket": {"icon": "socket", "model": "socket"},
+    "waterheater": {"icon": "waterheater", "model": "waterheater"},
+    "washer": {"icon": "washer", "model": "washer"},
+}
+
+# 家具类型图标标识：前端按此渲染俯视示意图与平面图图形，未知标识回退通用矩形。
+FURNITURE_ICONS = ["sofa", "bed_double", "bed_single", "wardrobe", "dining_table",
+                   "tv_cabinet", "desk", "nightstand", "generic"]
+
+
+def device_meta(typ: str) -> dict:
+    """返回设备类型的展示元数据；未登记类型回退通用图标且不指定 3D 模型。"""
+    meta = TYPE_META.get(typ) or {}
+    return {"icon": meta.get("icon") or "generic", "model": meta.get("model")}
+
+
 MODE_ENUMS = {
     "ac": ["cool", "heat", "fan", "dry", "auto"],
     "purifier": ["auto", "sleep", "high"],

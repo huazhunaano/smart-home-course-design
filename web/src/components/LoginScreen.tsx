@@ -34,7 +34,7 @@ export function LoginScreen({ configured, onSuccess }: Props) {
         <div className="logo">⌂</div>
         <span className="login-eyebrow">第 18 组 · 智能家居</span>
         <h1>欢迎回家</h1>
-        <p className="hint">登录后即可查看房间、控制设备与执行场景</p>
+        <p className="hint">登录后即可查看房间、控制设备与执行场景；首次登录建议在右上角「修改密码」更换默认口令</p>
         {!configured && (
           <p className="error">服务端尚未创建登录账号，请先初始化数据库。</p>
         )}

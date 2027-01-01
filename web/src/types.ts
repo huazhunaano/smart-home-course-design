@@ -16,6 +16,7 @@ export type Opening = {
 
 export type User = {
   username: string; displayName: string; role: "admin" | "user"; authRequired?: boolean;
+  usingDefaultPassword?: boolean;
 };
 
 export type SceneAction = {
@@ -41,6 +42,9 @@ export type Device = {
   roomId: string;
   name: string;
   type: string;
+  /** 展示元数据（来自服务端 catalog）：图标 key 与 3D 模型 key，缺省时前端回退通用样式 */
+  icon?: string;
+  model?: string | null;
   x?: number | null;
   y?: number | null;
   rotation?: number | null;
@@ -62,7 +66,7 @@ export type Furniture = {
   deviceId: string | null;
 };
 
-export type FurnitureType = { id: string; name: string; w: number; h: number };
+export type FurnitureType = { id: string; name: string; w: number; h: number; icon: string };
 
 export type DeviceType = {
   type: string;
@@ -70,6 +74,8 @@ export type DeviceType = {
   capabilities: string[];
   modes: string[];
   state: DeviceState;
+  icon?: string;
+  model?: string | null;
 };
 
 export type Scene = { id: string; name: string; enabled: boolean; custom?: boolean };

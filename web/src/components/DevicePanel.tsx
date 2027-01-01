@@ -231,7 +231,7 @@ export function DevicePanel(props: Props) {
               <div key={d.id}
                 className={`${on ? "tile on" : "tile"}${offline ? " offline" : ""}`}
                 onClick={() => onSelect(d.id)}>
-                <div className="tile-icon"><DeviceIcon type={d.type} size={20} /></div>
+                <div className="tile-icon"><DeviceIcon type={d.type} icon={d.icon} size={20} /></div>
                 <div className="tile-name">{d.name}</div>
                 <div className="tile-state">{summary(d)}</div>
                 {canPower && (
@@ -268,7 +268,7 @@ export function DevicePanel(props: Props) {
       <button className="back" onClick={() => onSelect("")}>← 返回设备列表</button>
       <div className="device-hero">
         <div className={isOn ? "hero-icon on" : "hero-icon"}>
-          <DeviceIcon type={device.type} size={28} />
+          <DeviceIcon type={device.type} icon={device.icon} size={28} />
         </div>
         <div>
           <h3>{device.name}</h3>

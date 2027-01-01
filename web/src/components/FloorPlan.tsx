@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { Device, Furniture, FurnitureType, Opening, Room } from "../types";
-import { bbox, centroid, devicePositions } from "../layout";
+import { FURNITURE_DRAG_TYPE, bbox, centroid, devicePositions, pointInPolygon } from "../layout";
 import { DeviceIcon } from "./icons";
 import { FurnitureGlyph } from "./FurnitureGlyph";
 
@@ -22,6 +22,9 @@ type Props = {
   onEnter3D: () => void;
   matchedIds?: Set<string> | null;
   searching?: boolean;
+  /** 从家具库拖拽落位：typeId、目标房间与已吸附的左上角坐标 */
+  onDropFurniture?: (typeId: string, roomId: string, x: number, y: number) => void;
+  onDropNotice?: (text: string, bad?: boolean) => void;
 };
 
 type Pt = [number, number];
@@ -179,6 +182,7 @@ export function FloorPlan(props: Props) {
   const [scale, setScale] = useState(1);
   const [autoFit, setAutoFit] = useState(true);
   const [drawing, setDrawing] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
   const [points, setPoints] = useState<Pt[]>([]);
   const pointsRef = useRef<Pt[]>([]);
   const [roomName, setRoomName] = useState("");
@@ -208,6 +212,39 @@ export function FloorPlan(props: Props) {
     observer.observe(el);
     return () => observer.disconnect();
   }, [autoFit]);
+
+  const hasFurnitureDrag = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer.types || []).includes(FURNITURE_DRAG_TYPE);
+
+  const handleDragOver = (e: React.DragEvent<SVGSVGElement>) => {
+    if (!props.onDropFurniture || drawing || !hasFurnitureDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!dropActive) setDropActive(true);
+  };
+
+  const handleDrop = (e: React.DragEvent<SVGSVGElement>) => {
+    setDropActive(false);
+    if (!props.onDropFurniture || drawing) return;
+    const typeId = e.dataTransfer.getData(FURNITURE_DRAG_TYPE);
+    if (!typeId) return;
+    e.preventDefault();
+    const [mx, my] = toSvg(e.clientX, e.clientY);
+    const room = rooms.find((r) => pointInPolygon(mx, my, r.polygon));
+    if (!room) {
+      props.onDropNotice?.("请把家具拖到房间内", true);
+      return;
+    }
+    const t = typeMap.get(typeId);
+    const w = t?.w ?? 80;
+    const h = t?.h ?? 60;
+    const b = bbox(room.polygon);
+    // 先按墙体吸附，再收敛到房间包围盒内，避免明显越界被后端拒绝
+    const [sx, sy] = snapFurniture(mx - w / 2, my - h / 2, w, h, wallsOf(room), false);
+    const nx = clamp(sx, b.x1, Math.max(b.x1, b.x2 - w));
+    const ny = clamp(sy, b.y1, Math.max(b.y1, b.y2 - h));
+    props.onDropFurniture(typeId, room.id, Math.round(nx), Math.round(ny));
+  };
 
   const resetView = () => {
     const el = scrollRef.current;
@@ -375,6 +412,10 @@ export function FloorPlan(props: Props) {
         </div>
       </div>
 
+      {dropActive && (
+        <div className="drop-hint" role="status">松手即可放到房间内的指定位置（自动吸附 10 cm）</div>
+      )}
+
       {drawing && (
         <div className="draw-bar">
           <input value={roomName} onChange={(e) => setRoomName(e.target.value)} placeholder="房间名称" />
@@ -389,13 +430,16 @@ export function FloorPlan(props: Props) {
       <div className="plan-scroll" ref={scrollRef}>
         <svg
           ref={svgRef}
-          className={drawing ? "plan drawing" : "plan"}
+          className={`plan${drawing ? " drawing" : ""}${dropActive ? " drop-active" : ""}`}
           viewBox="0 0 1200 800"
           width={`${scale * 100}%`}
           role="img"
           aria-label="户型平面图"
           onClick={handleSvgClick}
           onDoubleClick={handleDoubleClick}
+          onDragOver={handleDragOver}
+          onDragLeave={() => setDropActive(false)}
+          onDrop={handleDrop}
         >
           <rect x="0" y="0" width="1200" height="800" fill="var(--plan-bg)" stroke="var(--plan-border)" strokeWidth="2" />
           {rooms.map((room) => {
@@ -538,7 +582,7 @@ export function FloorPlan(props: Props) {
                   strokeWidth={active ? 2.6 : 1.3}
                 />
                 <g transform={`translate(${p.x}, ${p.y})`}>
-                  <FurnitureGlyph typeId={f.typeId} w={w} h={h} active={active} />
+                  <FurnitureGlyph icon={t?.icon} typeId={f.typeId} w={w} h={h} active={active} />
                 </g>
                 {(active || hoverFurniture === f.id) && (
                   <g>
@@ -606,7 +650,7 @@ export function FloorPlan(props: Props) {
                     />
                     <g transform={`translate(${x - 11},${y - 11})`}
                        className={offline ? "glyph offline" : on ? "glyph on" : "glyph"}>
-                      <DeviceIcon type={d.type} size={22} />
+                      <DeviceIcon type={d.type} icon={d.icon} size={22} />
                     </g>
                   </>
                 )}

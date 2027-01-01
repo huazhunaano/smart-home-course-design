@@ -1,10 +1,11 @@
-type Props = { typeId: string; w: number; h: number; active?: boolean };
+type Props = { typeId: string; icon?: string; w: number; h: number; active?: boolean };
 
 /**
  * 平面图中的家具具体图形：按 typeId 绘制床、沙发、衣柜、餐桌、书桌等，
  * 避免只用矩形占位。坐标位于 0..w / 0..h，外层负责旋转与拖拽。
  */
-export function FurnitureGlyph({ typeId, w, h, active }: Props) {
+export function FurnitureGlyph({ typeId, icon, w, h, active }: Props) {
+  const key = icon || typeId;
   const stroke = active ? "var(--accent)" : "var(--furniture-stroke)";
   const fill = active ? "var(--furniture-active)" : "var(--furniture-fill)";
   const soft = "var(--furniture-soft, #f3ede3)";
@@ -12,7 +13,7 @@ export function FurnitureGlyph({ typeId, w, h, active }: Props) {
   const detail = { fill: "none", stroke, strokeWidth: 1.2, strokeLinecap: "round" as const };
   const muted = { fill: soft, stroke, strokeWidth: 1.2 };
 
-  if (typeId === "sofa") {
+  if (key === "sofa") {
     return (
       <g pointerEvents="none">
         <rect x={2} y={4} width={w - 4} height={h - 8} rx={10} {...line} />
@@ -25,7 +26,7 @@ export function FurnitureGlyph({ typeId, w, h, active }: Props) {
     );
   }
 
-  if (typeId === "bed_double" || typeId === "bed_single") {
+  if (key === "bed_double" || typeId === "bed_single") {
     const double = typeId === "bed_double";
     const pillows = double ? [w * 0.26, w * 0.74] : [w * 0.5];
     const pillowW = double ? w * 0.34 : w * 0.56;
@@ -47,7 +48,7 @@ export function FurnitureGlyph({ typeId, w, h, active }: Props) {
     );
   }
 
-  if (typeId === "wardrobe") {
+  if (key === "wardrobe") {
     return (
       <g pointerEvents="none">
         <rect x={2} y={2} width={w - 4} height={h - 4} rx={6} {...line} />
@@ -59,7 +60,7 @@ export function FurnitureGlyph({ typeId, w, h, active }: Props) {
     );
   }
 
-  if (typeId === "dining_table") {
+  if (key === "dining_table") {
     const chair = Math.min(18, w * 0.14);
     return (
       <g pointerEvents="none">
@@ -74,7 +75,7 @@ export function FurnitureGlyph({ typeId, w, h, active }: Props) {
     );
   }
 
-  if (typeId === "tv_cabinet") {
+  if (key === "tv_cabinet") {
     return (
       <g pointerEvents="none">
         <rect x={2} y={h * 0.32} width={w - 4} height={h * 0.62} rx={6} {...line} />
@@ -86,7 +87,7 @@ export function FurnitureGlyph({ typeId, w, h, active }: Props) {
     );
   }
 
-  if (typeId === "desk") {
+  if (key === "desk") {
     return (
       <g pointerEvents="none">
         <rect x={2} y={h * 0.42} width={w - 4} height={h * 0.52} rx={6} {...line} />
@@ -99,7 +100,7 @@ export function FurnitureGlyph({ typeId, w, h, active }: Props) {
     );
   }
 
-  if (typeId === "nightstand") {
+  if (key === "nightstand") {
     return (
       <g pointerEvents="none">
         <rect x={2} y={h * 0.32} width={w - 4} height={h * 0.64} rx={6} {...line} />
