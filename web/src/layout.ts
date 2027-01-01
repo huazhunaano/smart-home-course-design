@@ -226,3 +226,57 @@ export function devicePositions(
   }
   return map;
 }
+
+/** 家具旋转后的四角（平面图坐标 cm） */
+export function furnitureCorners(x: number, y: number, w: number, h: number, rotation: number): [number, number][] {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const rad = (rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const out: [number, number][] = [];
+  for (const [px, py] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] as [number, number][]) {
+    out.push([
+      cx + (px - cx) * cos - (py - cy) * sin,
+      cy + (px - cx) * sin + (py - cy) * cos,
+    ]);
+  }
+  return out;
+}
+
+/** 家具旋转后是否完全落在房间多边形内 */
+export function furnitureFitsRoom(
+  room: Pick<Room, "polygon">, x: number, y: number, w: number, h: number, rotation: number,
+): boolean {
+  const corners = furnitureCorners(x, y, w, h, rotation);
+  if (!corners.every(([px, py]) => pointInPolygon(px, py, room.polygon))) return false;
+  const cx = corners.reduce((sum, point) => sum + point[0], 0) / 4;
+  const cy = corners.reduce((sum, point) => sum + point[1], 0) / 4;
+  return pointInPolygon(cx, cy, room.polygon);
+}
+
+/** 家具旋转后的轴对齐包围盒（cm） */
+export function furnitureAabb(x: number, y: number, w: number, h: number, rotation: number) {
+  const corners = furnitureCorners(x, y, w, h, rotation);
+  const xs = corners.map((p) => p[0]);
+  const ys = corners.map((p) => p[1]);
+  return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
+}
+
+/** 与同房间其他家具的包围盒是否重叠（2cm 容差，允许贴合） */
+export function furnitureOverlapsOthers(
+  x: number, y: number, w: number, h: number, rotation: number,
+  roomId: string, excludeId: string, furniture: Furniture[], types: FurnitureType[],
+): boolean {
+  const a = furnitureAabb(x, y, w, h, rotation);
+  for (const item of furniture) {
+    if (item.id === excludeId || item.roomId !== roomId) continue;
+    const t = types.find((tp) => tp.id === item.typeId);
+    const b = furnitureAabb(item.x, item.y, t?.w ?? 80, t?.h ?? 60, item.rotation);
+    if (Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1) > 2
+      && Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1) > 2) {
+      return true;
+    }
+  }
+  return false;
+}

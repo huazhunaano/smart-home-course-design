@@ -44,6 +44,13 @@ function initialTheme(): Theme {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
+function readStored(key: string): string | null {
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+function writeStored(key: string, value: string) {
+  try { window.localStorage.setItem(key, value); } catch { /* 存储不可用时忽略 */ }
+}
+
 export default function App() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -60,7 +67,7 @@ export default function App() {
   const [overlay, setOverlay] = useState<{ sceneName: string; run: SceneRun } | null>(null);
   const [busyScene, setBusyScene] = useState<string | null>(null);
   const [retryCommand, setRetryCommand] = useState<CommandReq | null>(null);
-  const [selectedFloor, setSelectedFloor] = useState("F2");
+  const [selectedFloor, setSelectedFloor] = useState(() => readStored("smarthome_floor") || "F2");
   const [selectedRoom, setSelectedRoom] = useState("R2");
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [selectedFurniture, setSelectedFurniture] = useState<string | null>(null);
@@ -70,7 +77,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [view, setView] = useState<View>("home");
-  const [view3d, setView3d] = useState(false);
+  const [view3d, setView3d] = useState(() => readStored("smarthome_view3d") === "1" && hasWebGL());
   const [manageOpen, setManageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -174,6 +181,10 @@ export default function App() {
   useEffect(() => {
     if (user && user.role !== "admin" && view === "audit") setView("home");
   }, [user, view]);
+
+  // 记忆楼层与 2D/3D 模式，刷新后回到上次所在视图
+  useEffect(() => { writeStored("smarthome_floor", selectedFloor); }, [selectedFloor]);
+  useEffect(() => { writeStored("smarthome_view3d", view3d ? "1" : "0"); }, [view3d]);
 
   const loadEnv = useCallback(async (roomId: string) => {
     try {

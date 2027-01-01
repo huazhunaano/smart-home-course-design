@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import type { Device, Furniture, FurnitureType, Opening, Room } from "../types";
-import { bbox, centroid, devicePositions, pointInPolygon } from "../layout";
+import {
+  bbox, centroid, devicePositions, furnitureFitsRoom, furnitureOverlapsOthers, pointInPolygon,
+} from "../layout";
 
 const CM = 0.01; // 平面图单位 cm → 3D 米
 const WALL_H = 2.4; // 真实墙高：家具不再穿出墙体，剖切感由“透视墙”实现
@@ -73,6 +75,75 @@ const MODEL_BY_DEVICE: Record<string, string> = {
   "light.master": "light-table",
   "light.elder": "light-night",
 };
+
+// ---------- 3D 模型校准（调试模式）----------
+// 仅保存“模型显示偏移”，不写入业务数据；键为 furniture:<id> / device:<id>
+type DebugOffset = { dx: number; dy: number; dz: number; rot: number };
+const DEBUG_OFFSET_ZERO: DebugOffset = { dx: 0, dy: 0, dz: 0, rot: 0 };
+const CALIBRATION_KEY = "smarthome_3d_calibration_v1";
+const CAMERA_VIEW_KEY = "smarthome_3d_cameras_v1";
+type CalibrationMap = Record<string, DebugOffset>;
+type StoredView = { position: [number, number, number]; target: [number, number, number] };
+
+function normalizeDebugOffset(raw?: Partial<DebugOffset> | null): DebugOffset {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+  return { dx: num(raw?.dx), dy: num(raw?.dy), dz: num(raw?.dz), rot: num(raw?.rot) };
+}
+function hasDebugOffset(off: DebugOffset): boolean {
+  return !!(off.dx || off.dy || off.dz || off.rot);
+}
+function readCalibration(): CalibrationMap {
+  try {
+    const raw = window.localStorage.getItem(CALIBRATION_KEY);
+    if (!raw) return {};
+    const data: unknown = JSON.parse(raw);
+    if (!data || typeof data !== "object") return {};
+    const out: CalibrationMap = {};
+    for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+      if (!key || !value || typeof value !== "object") continue;
+      const off = normalizeDebugOffset(value as Partial<DebugOffset>);
+      if (hasDebugOffset(off)) out[key] = off;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function saveCalibration(map: CalibrationMap) {
+  try { window.localStorage.setItem(CALIBRATION_KEY, JSON.stringify(map)); } catch { /* 存储不可用时仅本次生效 */ }
+}
+function readStoredViews(): Record<string, StoredView> {
+  try {
+    const raw = window.localStorage.getItem(CAMERA_VIEW_KEY);
+    if (!raw) return {};
+    const data: unknown = JSON.parse(raw);
+    return data && typeof data === "object" ? data as Record<string, StoredView> : {};
+  } catch {
+    return {};
+  }
+}
+function validVec3(v: unknown): v is [number, number, number] {
+  return Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n));
+}
+function pickStoredView(views: Record<string, StoredView>, floorId: string | undefined): StoredView | null {
+  if (!floorId) return null;
+  const item = views[floorId];
+  if (!item || !validVec3(item.position) || !validVec3(item.target)) return null;
+  const dist = Math.hypot(item.position[0] - item.target[0], item.position[1] - item.target[1],
+    item.position[2] - item.target[2]);
+  return dist > 0.3 && dist < 120 ? item : null;
+}
+function writeStoredView(floorId: string | undefined, position: THREE.Vector3, target: THREE.Vector3) {
+  if (!floorId) return;
+  try {
+    const views = readStoredViews();
+    views[floorId] = {
+      position: [position.x, position.y, position.z],
+      target: [target.x, target.y, target.z],
+    };
+    window.localStorage.setItem(CAMERA_VIEW_KEY, JSON.stringify(views));
+  } catch { /* ignore */ }
+}
 
 const MODEL_BASE = `${import.meta.env.BASE_URL}models/devices/`;
 const gltfLoader = new GLTFLoader();
@@ -286,57 +357,6 @@ function resolveDeviceAnchor(
   return { x: wx(px), z: wz(py), rot: 0 };
 }
 
-/** 家具旋转后的四角（平面图坐标 cm） */
-function furnitureCorners(x: number, y: number, w: number, h: number, rotation: number): [number, number][] {
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  const rad = (rotation * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const out: [number, number][] = [];
-  for (const [px, py] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] as [number, number][]) {
-    out.push([
-      cx + (px - cx) * cos - (py - cy) * sin,
-      cy + (px - cx) * sin + (py - cy) * cos,
-    ]);
-  }
-  return out;
-}
-
-function furnitureFitsRoom(room: Room, x: number, y: number, w: number, h: number, rotation: number): boolean {
-  const corners = furnitureCorners(x, y, w, h, rotation);
-  if (!corners.every(([px, py]) => pointInPolygon(px, py, room.polygon))) return false;
-  const cx = corners.reduce((sum, point) => sum + point[0], 0) / 4;
-  const cy = corners.reduce((sum, point) => sum + point[1], 0) / 4;
-  return pointInPolygon(cx, cy, room.polygon);
-}
-
-/** 旋转后的包围盒（cm） */
-function furnitureAabb(x: number, y: number, w: number, h: number, rotation: number) {
-  const corners = furnitureCorners(x, y, w, h, rotation);
-  const xs = corners.map((p) => p[0]);
-  const ys = corners.map((p) => p[1]);
-  return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
-}
-
-/** 与同房间其他家具的包围盒是否重叠（2cm 容差，允许贴合） */
-function furnitureOverlapsOthers(
-  x: number, y: number, w: number, h: number, rotation: number,
-  roomId: string, excludeId: string, furniture: Furniture[], types: FurnitureType[],
-): boolean {
-  const a = furnitureAabb(x, y, w, h, rotation);
-  for (const item of furniture) {
-    if (item.id === excludeId || item.roomId !== roomId) continue;
-    const t = types.find((tp) => tp.id === item.typeId);
-    const b = furnitureAabb(item.x, item.y, t?.w ?? 80, t?.h ?? 60, item.rotation);
-    if (Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1) > 2
-      && Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1) > 2) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /** 设备锚点最近的房间墙段（平面图 cm）：t 为沿墙参数 */
 function nearestWallSegment(room: Room, px: number, py: number) {
   let best: {
@@ -398,6 +418,7 @@ type DragSession = {
   rotation: number;
   lastX: number;
   lastY: number;
+  blockedNotified?: boolean;
 };
 
 function normalizeAngle(value: number): number {
@@ -408,6 +429,7 @@ function markerObjects(
   id: string,
   markers: Map<string, Marker>,
   points: Map<string, THREE.PointLight>,
+  effects: Map<string, LampGlow>,
 ): DragObject[] {
   const out: DragObject[] = [];
   const marker = markers.get(id);
@@ -418,6 +440,12 @@ function markerObjects(
   }
   const light = points.get(id);
   if (light) out.push({ obj: light, x: light.position.x, z: light.position.z });
+  const glow = effects.get(id);
+  if (glow) {
+    for (const obj of [glow.glow, glow.beam]) {
+      if (obj) out.push({ obj, x: obj.position.x, z: obj.position.z });
+    }
+  }
   return out;
 }
 
@@ -462,6 +490,10 @@ type Props = {
   onMoveDevice: (id: string, x: number, y: number) => void | Promise<void>;
   onRotateFurniture: (id: string, rotation: number) => void | Promise<void>;
   onRotateDevice: (id: string, rotation: number) => void | Promise<void>;
+  /** 当前楼层 id：用于按楼层记忆 3D 相机视角 */
+  floorId?: string;
+  /** 交互被约束拒绝时的提示（如越界、重叠、旋转无效） */
+  onNotice?: (text: string, bad?: boolean) => void;
   onExit: () => void;
 };
 
@@ -719,6 +751,17 @@ export function Scene3D(props: Props) {
   const [liveSync, setLiveSync] = useState(true);
   const timeRef = useRef(timeOfDay);
   timeRef.current = timeOfDay;
+  // 调试模式：模型显示偏移校准（仅保存在本机 localStorage，不写业务数据）
+  const [debugMode, setDebugMode] = useState(false);
+  const [debugStep, setDebugStep] = useState(1);
+  const [calibration, setCalibration] = useState<CalibrationMap>(() => readCalibration());
+  const [copyTip, setCopyTip] = useState("");
+  const calibrationRef = useRef(calibration);
+  calibrationRef.current = calibration;
+  const debugModeRef = useRef(debugMode);
+  debugModeRef.current = debugMode;
+  const debugRegistryRef = useRef(new Map<string, (off: DebugOffset) => void>());
+  const lastBuiltFloorRef = useRef<string | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const sunAnchorRef = useRef<{ x: number; z: number; span: number } | null>(null);
   const dayBgRef = useRef<THREE.Color>(new THREE.Color(0xf6f6f6));
@@ -728,6 +771,7 @@ export function Scene3D(props: Props) {
     onSelectFurniture: props.onSelectFurniture,
     onMoveFurniture: props.onMoveFurniture,
     onMoveDevice: props.onMoveDevice,
+    onNotice: props.onNotice,
   });
   callbacks.current = {
     onSelectRoom: props.onSelectRoom,
@@ -735,7 +779,30 @@ export function Scene3D(props: Props) {
     onSelectFurniture: props.onSelectFurniture,
     onMoveFurniture: props.onMoveFurniture,
     onMoveDevice: props.onMoveDevice,
+    onNotice: props.onNotice,
   };
+
+  // 校准偏移的统一提交：内存基线 + localStorage + 实时应用（无需重建场景）
+  const setOffsetFor = useCallback((key: string, next: DebugOffset) => {
+    const clean = normalizeDebugOffset(next);
+    const map: CalibrationMap = { ...calibrationRef.current };
+    if (hasDebugOffset(clean)) map[key] = clean; else delete map[key];
+    calibrationRef.current = map;
+    saveCalibration(map);
+    setCalibration(map);
+    debugRegistryRef.current.get(key)?.(clean);
+  }, []);
+
+  const resetOffsets = useCallback((key?: string) => {
+    if (key) {
+      setOffsetFor(key, DEBUG_OFFSET_ZERO);
+      return;
+    }
+    calibrationRef.current = {};
+    saveCalibration({});
+    setCalibration({});
+    for (const apply of debugRegistryRef.current.values()) apply(DEBUG_OFFSET_ZERO);
+  }, [setOffsetFor]);
 
   const roomSig = rooms.map((r) =>
     `${r.id}:${r.name}:${r.polygon.map((p) => p.join(",")).join(";")}:` +
@@ -749,6 +816,12 @@ export function Scene3D(props: Props) {
   useEffect(() => {
     const host = hostRef.current;
     if (!host || rooms.length === 0) return;
+
+    debugRegistryRef.current.clear();
+    const registerDebug = (key: string, apply: (off: DebugOffset) => void) => {
+      debugRegistryRef.current.set(key, apply);
+      apply(normalizeDebugOffset(calibrationRef.current[key]));
+    };
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(cssColor("--scene-bg", 0xf6f6f6));
@@ -768,6 +841,21 @@ export function Scene3D(props: Props) {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     host.appendChild(renderer.domElement);
+    // WebGL 上下文丢失：给出明确提示，恢复后继续渲染（不再静默黑屏）
+    const contextLostTip = document.createElement("p");
+    contextLostTip.className = "scene3d-fallback scene3d-context-tip";
+    contextLostTip.textContent = "3D 渲染上下文丢失，正在尝试恢复…";
+    contextLostTip.style.display = "none";
+    host.appendChild(contextLostTip);
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      contextLostTip.style.display = "block";
+    };
+    const onContextRestored = () => {
+      contextLostTip.style.display = "none";
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost, false);
+    renderer.domElement.addEventListener("webglcontextrestored", onContextRestored, false);
     const pmrem = new THREE.PMREMGenerator(renderer);
     const roomEnvironment = new RoomEnvironment();
     const envRT = pmrem.fromScene(roomEnvironment, 0.04);
@@ -804,12 +892,23 @@ export function Scene3D(props: Props) {
     controls.minDistance = 2.2;
     controls.maxDistance = dist * 2;
     controls.maxPolarAngle = Math.PI / 2.12;
-    const savedView = viewRef.current;
-    if (savedView) {
-      camera.position.copy(savedView.position);
-      controls.target.copy(savedView.target);
+    // 视角恢复：同一楼层的数据重建沿用当前相机；切换楼层/刷新则读取该楼层上次保存的视角
+    const floorId = props.floorId;
+    const sameFloorView = lastBuiltFloorRef.current === floorId ? viewRef.current : null;
+    if (sameFloorView) {
+      camera.position.copy(sameFloorView.position);
+      controls.target.copy(sameFloorView.target);
+    } else {
+      const stored = pickStoredView(readStoredViews(), floorId);
+      if (stored) {
+        camera.position.fromArray(stored.position);
+        controls.target.fromArray(stored.target);
+      }
     }
+    lastBuiltFloorRef.current = floorId ?? null;
     controls.update();
+    const persistView = () => writeStoredView(floorId, camera.position, controls.target);
+    controls.addEventListener("end", persistView);
     // 视角预设：环视（默认）与俯视
     presetRef.current = (kind) => {
       if (kind === "top") {
@@ -825,6 +924,7 @@ export function Scene3D(props: Props) {
       controls.target.copy(target);
       controls.update();
       viewRef.current = { position: camera.position.clone(), target: controls.target.clone() };
+      persistView();
     };
 
     const hemi = new THREE.HemisphereLight(
@@ -1121,6 +1221,16 @@ export function Scene3D(props: Props) {
       holder.rotation.y = (f.rotation * Math.PI) / 180;
       holder.userData.furnitureId = f.id;
       holder.userData.roomId = f.roomId;
+      {
+        const baseX = holder.position.x;
+        const baseY = holder.position.y;
+        const baseZ = holder.position.z;
+        const baseRot = holder.rotation.y;
+        registerDebug(`furniture:${f.id}`, (off) => {
+          holder.position.set(baseX + off.dx * CM, baseY + off.dz * CM, baseZ + off.dy * CM);
+          holder.rotation.y = baseRot + (off.rot * Math.PI) / 180;
+        });
+      }
       const placeholder = box(w, h, d, cssColor("--scene-furniture", 0xebebeb), false);
       placeholder.position.y = h / 2;
       placeholder.userData.furnitureId = f.id;
@@ -1221,10 +1331,11 @@ export function Scene3D(props: Props) {
       anchor: { x: number; z: number; rot: number; wallInset?: number },
       room: Room,
     ) => {
-      if (device.type === "curtain" || spec.mount === "center") return anchor;
+      // 手动拖拽定位过的设备（已有 x/y）保持用户落点，不再做贴墙/避窗移动，避免刷新后被悄悄挪走
+      const hasXY = typeof device.x === "number" && typeof device.y === "number";
+      if (device.type === "curtain" || spec.mount === "center" || hasXY) return anchor;
       const px = anchor.x / CM;
       const py = -anchor.z / CM;
-      const hasXY = typeof device.x === "number" && typeof device.y === "number";
       const vLo = spec.mount === "wall" ? (spec.y ?? 0.8) - spec.size / 2 : 0;
       const vHi = spec.mount === "wall" ? (spec.y ?? 0.8) + spec.size / 2 : spec.size * 0.95;
       const margin = spec.size / 2 + 0.12;
@@ -1348,6 +1459,7 @@ export function Scene3D(props: Props) {
       spec: ModelSpec | undefined,
       anchor: { x: number; z: number; rot: number; wallInset?: number },
       marker: Marker,
+      onReady?: () => void,
     ) => {
       if (!spec) {
         // 未知设备类型的通用占位体，避免在 3D 中“消失”
@@ -1365,6 +1477,7 @@ export function Scene3D(props: Props) {
         scene.add(holder);
         disposables.push(boxMesh.geometry, boxMesh.material as THREE.Material);
         marker.model = holder;
+        onReady?.();
         return;
       }
       const tableTop = furnitureTopY(device, furniture, types);
@@ -1445,6 +1558,7 @@ export function Scene3D(props: Props) {
           holder.position.z);
         marker.hit.scale.setScalar(
           Math.min(0.42, Math.max(0.18, Math.max(extent.x, extent.y, extent.z) * 0.55)));
+        onReady?.();
       }).catch(() => undefined);
     };
 
@@ -1482,6 +1596,7 @@ export function Scene3D(props: Props) {
       match: NonNullable<ReturnType<typeof matchWindowOpening>>,
       yaw: number,
       marker: Marker,
+      onReady?: () => void,
     ) => {
       // 宽度略宽于窗洞并向两侧对称延伸；挂点在窗顶上方；帘底距地 5cm
       const width = Math.min(match.len + 0.12, match.len * 1.35);
@@ -1533,7 +1648,35 @@ export function Scene3D(props: Props) {
         marker.ball.visible = false;
         marker.hit.position.set(holder.position.x, rodY - height / 2, holder.position.z);
         marker.hit.scale.setScalar(Math.min(0.4, Math.max(0.2, width * 0.4)));
+        onReady?.();
       }).catch(() => undefined);
+    };
+
+    // 设备校准注册：把模型、标记、点光源与光晕/光束作为一个整体平移/旋转
+    const registerDeviceDebug = (id: string, marker: Marker, alreadyShifted: boolean) => {
+      const key = `device:${id}`;
+      const applied = alreadyShifted ? normalizeDebugOffset(calibrationRef.current[key]) : DEBUG_OFFSET_ZERO;
+      const baseOf = (obj: THREE.Object3D) => ({
+        obj,
+        x: obj.position.x - applied.dx * CM,
+        y: obj.position.y - applied.dz * CM,
+        z: obj.position.z - applied.dy * CM,
+      });
+      const light = lightPointsRef.current.get(id);
+      const fx = lightEffectsRef.current.get(id);
+      const parts: { obj: THREE.Object3D; x: number; y: number; z: number }[] = [];
+      for (const obj of [marker.model, marker.ball, marker.pole, marker.ring, marker.halo,
+        marker.hit, light, fx?.glow, fx?.beam]) {
+        if (obj) parts.push(baseOf(obj));
+      }
+      const model = marker.model;
+      const rotBase = model ? model.rotation.y - (applied.rot * Math.PI) / 180 : 0;
+      registerDebug(key, (off) => {
+        for (const p of parts) {
+          p.obj.position.set(p.x + off.dx * CM, p.y + off.dz * CM, p.z + off.dy * CM);
+        }
+        if (model) model.rotation.y = rotBase + (off.rot * Math.PI) / 180;
+      });
     };
 
     for (const d of devices.filter(canRender)) {
@@ -1590,18 +1733,21 @@ export function Scene3D(props: Props) {
       scene.add(hit);
       pickables.push(hit);
 
-      markers.current.set(d.id, { ball, pole, hit, ring, halo, roomId: d.roomId });
+      const marker = { ball, pole, hit, ring, halo, roomId: d.roomId };
+      markers.current.set(d.id, marker);
+      const deviceMarker = markers.current.get(d.id)!;
+      const onModelReady = () => registerDeviceDebug(d.id, deviceMarker, true);
       if (d.type === "curtain") {
         const [fx, fy] = positions.get(d.id) ?? centroid(room.polygon);
         const match = matchWindowOpening(room, fx, fy);
         if (match) {
           attachCurtainToWindow(d, match, (Number(d.rotation ?? 0) * Math.PI) / 180,
-            markers.current.get(d.id)!);
+            deviceMarker, onModelReady);
         } else {
-          attachModel(d, kind, spec, anchor, markers.current.get(d.id)!);
+          attachModel(d, kind, spec, anchor, deviceMarker, onModelReady);
         }
       } else {
-        attachModel(d, kind, spec, anchor, markers.current.get(d.id)!);
+        attachModel(d, kind, spec, anchor, deviceMarker, onModelReady);
       }
       if (d.type === "light") {
         const marker = markers.current.get(d.id)!;
@@ -1640,6 +1786,7 @@ export function Scene3D(props: Props) {
         }
         lightEffectsRef.current.set(d.id, { glow, beam, beamMat });
       }
+      registerDeviceDebug(d.id, deviceMarker, false);
     }
 
     applySceneLighting({
@@ -1677,6 +1824,7 @@ export function Scene3D(props: Props) {
       controls.target.copy(target);
       controls.update();
       viewRef.current = { position: camera.position.clone(), target: controls.target.clone() };
+      persistView();
     };
 
     const raycaster = new THREE.Raycaster();
@@ -1709,6 +1857,8 @@ export function Scene3D(props: Props) {
       const deviceId = hit.userData.deviceId ? String(hit.userData.deviceId) : null;
       const furnitureId = hit.userData.furnitureId ? String(hit.userData.furnitureId) : null;
       if (!deviceId && !furnitureId) return;
+      // 调试模式下只做选择与相机操作，不拖动模型（避免误改业务坐标）
+      if (debugModeRef.current) return;
       const startPoint = groundPoint(ev);
       if (!startPoint) return;
       if (deviceId) {
@@ -1717,13 +1867,15 @@ export function Scene3D(props: Props) {
         const marker = markers.current.get(deviceId);
         if (!d || !room || !marker) return;
         const anchorObj = marker.model ?? marker.ball;
-        const originX = anchorObj.position.x / CM;
-        const originY = -anchorObj.position.z / CM;
+        // 校准偏移只影响显示：换算回业务坐标后再作为拖动起点，避免偏移被二次累计
+        const dbg = normalizeDebugOffset(calibrationRef.current[`device:${deviceId}`]);
+        const originX = anchorObj.position.x / CM - dbg.dx;
+        const originY = -anchorObj.position.z / CM - dbg.dy;
         drag = {
           kind: "device", id: deviceId, room,
           startClientX: ev.clientX, startClientY: ev.clientY,
           startPoint, moved: false,
-          objects: markerObjects(deviceId, markers.current, lightPointsRef.current),
+          objects: markerObjects(deviceId, markers.current, lightPointsRef.current, lightEffectsRef.current),
           originX, originY, widthCm: 0, heightCm: 0, rotation: 0,
           lastX: originX, lastY: originY,
         };
@@ -1740,7 +1892,7 @@ export function Scene3D(props: Props) {
           const hasCustomPos = !!boundDevice &&
             typeof boundDevice.x === "number" && typeof boundDevice.y === "number";
           if (boundDevice && !hasCustomPos) {
-            objects.push(...markerObjects(f.deviceId, markers.current, lightPointsRef.current));
+            objects.push(...markerObjects(f.deviceId, markers.current, lightPointsRef.current, lightEffectsRef.current));
           }
         }
         drag = {
@@ -1770,6 +1922,12 @@ export function Scene3D(props: Props) {
             void callbacks.current.onMoveFurniture(current.id, current.lastX, current.lastY);
           } else {
             void callbacks.current.onMoveDevice(current.id, current.lastX, current.lastY);
+          }
+        } else if (!commit && current.moved) {
+          // pointercancel 等中断：不提交，并把画面回滚到拖拽前的位置
+          for (const item of current.objects) {
+            item.obj.position.x = item.x;
+            item.obj.position.z = item.z;
           }
         }
         ev.stopImmediatePropagation();
@@ -1815,6 +1973,9 @@ export function Scene3D(props: Props) {
         if (valid) {
           drag.lastX = nx;
           drag.lastY = ny;
+        } else if (!drag.blockedNotified) {
+          drag.blockedNotified = true;
+          callbacks.current.onNotice?.("家具不能移出房间或与其他家具重叠，已保持上一个合法位置", true);
         }
       } else {
         const nx = Math.max(0, Math.min(1200, Math.round(drag.originX + dxCm)));
@@ -1870,6 +2031,10 @@ export function Scene3D(props: Props) {
 
     const clock = new THREE.Clock();
     let raf = 0;
+    // 视角持久化节流：相机停止变化约 0.4s 后写入一次，保证刷新/重进能恢复
+    let lastViewSave = 0;
+    let lastSavedPos = camera.position.clone();
+    let lastSavedTarget = controls.target.clone();
     const animate = () => {
       raf = requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
@@ -1890,6 +2055,15 @@ export function Scene3D(props: Props) {
         }
       }
       controls.update();
+      const nowMs = performance.now();
+      if (nowMs - lastViewSave > 400
+        && (lastSavedPos.distanceToSquared(camera.position) > 1e-6
+          || lastSavedTarget.distanceToSquared(controls.target) > 1e-6)) {
+        lastViewSave = nowMs;
+        lastSavedPos.copy(camera.position);
+        lastSavedTarget.copy(controls.target);
+        persistView();
+      }
       updateLabels();
       renderer.render(scene, camera);
     };
@@ -1900,11 +2074,15 @@ export function Scene3D(props: Props) {
         position: camera.position.clone(),
         target: controls.target.clone(),
       };
+      persistView();
       disposed = true;
       presetRef.current = null;
       cancelAnimationFrame(raf);
       ro.disconnect();
+      controls.removeEventListener("end", persistView);
       controls.dispose();
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost, false);
+      renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored, false);
       renderer.domElement.removeEventListener("pointerdown", onDown, true);
       renderer.domElement.removeEventListener("pointerup", onUp, true);
       renderer.domElement.removeEventListener("pointercancel", onCancel, true);
@@ -1924,6 +2102,7 @@ export function Scene3D(props: Props) {
       sunAnchorRef.current = null;
       roomVisuals.current.clear();
       labels.current = [];
+      debugRegistryRef.current.clear();
       if (labelsHostRef.current) labelsHostRef.current.innerHTML = "";
     };
     // 仅在房间/家具/设备身份变化时重建；状态与选中由下方 effect 更新
@@ -2038,6 +2217,86 @@ export function Scene3D(props: Props) {
       ? Number(selectedDeviceData.rotation ?? 0)
       : 0;
   const displayAngle = normalizeAngle(draftAngle ?? persistedAngle);
+  const debugKey = selectedFurniture
+    ? `furniture:${selectedFurniture}`
+    : selectedDevice ? `device:${selectedDevice}` : null;
+  const debugName = selectedFurnitureData?.name ?? selectedDeviceData?.name ?? "";
+  const debugNoModel = !!selectedDeviceData && !canRender(selectedDeviceData);
+  const debugOffset = debugKey ? calibration[debugKey] ?? DEBUG_OFFSET_ZERO : DEBUG_OFFSET_ZERO;
+
+  const nudgeDebug = (field: keyof DebugOffset, delta: number) => {
+    if (!debugKey) return;
+    const cur = calibrationRef.current[debugKey] ?? DEBUG_OFFSET_ZERO;
+    setOffsetFor(debugKey, { ...cur, [field]: cur[field] + delta });
+  };
+  const setDebugValue = (field: keyof DebugOffset, value: number) => {
+    if (!debugKey || !Number.isFinite(value)) return;
+    const cur = calibrationRef.current[debugKey] ?? DEBUG_OFFSET_ZERO;
+    setOffsetFor(debugKey, { ...cur, [field]: value });
+  };
+  const handleCopyCalibration = async () => {
+    const text = JSON.stringify(calibrationRef.current, null, 2);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error("clipboard unavailable");
+      }
+      setCopyTip("已复制配置 JSON");
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (ok) setCopyTip("已复制配置 JSON");
+        else throw new Error("execCommand failed");
+      } catch {
+        console.info("[3D 校准配置]", text);
+        setCopyTip("无法写入剪贴板，已输出到控制台");
+      }
+    }
+    window.setTimeout(() => setCopyTip(""), 2400);
+  };
+
+  // 调试模式键盘微调：方向键 X/Y、[ ] 高度、, . 旋转；Esc 退出调试
+  useEffect(() => {
+    if (!debugMode) return;
+    const onKey = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" || target.isContentEditable)) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setDebugMode(false);
+        return;
+      }
+      if (!debugKey) return;
+      const step = debugStep * (ev.shiftKey ? 5 : 1);
+      let field: keyof DebugOffset | null = null;
+      let delta = 0;
+      if (ev.key === "ArrowLeft") { field = "dx"; delta = -step; }
+      else if (ev.key === "ArrowRight") { field = "dx"; delta = step; }
+      else if (ev.key === "ArrowUp") { field = "dy"; delta = -step; }
+      else if (ev.key === "ArrowDown") { field = "dy"; delta = step; }
+      else if (ev.key === "[") { field = "dz"; delta = -step; }
+      else if (ev.key === "]") { field = "dz"; delta = step; }
+      else if (ev.key === ",") { field = "rot"; delta = -step; }
+      else if (ev.key === ".") { field = "rot"; delta = step; }
+      if (!field) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const cur = calibrationRef.current[debugKey] ?? DEBUG_OFFSET_ZERO;
+      setOffsetFor(debugKey, { ...cur, [field]: cur[field] + delta });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [debugMode, debugKey, debugStep, setOffsetFor]);
 
   useEffect(() => {
     setDraftAngle(null);
@@ -2049,12 +2308,14 @@ export function Scene3D(props: Props) {
     setDraftAngle(angle);
     if (selectedFurnitureData) {
       const mesh = furnitureMeshes.current.get(selectedFurnitureData.id);
-      if (mesh) mesh.rotation.y = (angle * Math.PI) / 180;
+      const dbgRot = calibrationRef.current[`furniture:${selectedFurnitureData.id}`]?.rot ?? 0;
+      if (mesh) mesh.rotation.y = ((angle + dbgRot) * Math.PI) / 180;
     } else if (selectedDeviceData && canRender(selectedDeviceData)) {
       const model = markers.current.get(selectedDeviceData.id)?.model;
       if (model) {
         const base = Number(model.userData.baseRotY ?? 0);
-        model.rotation.y = base + (angle * Math.PI) / 180;
+        const dbgRot = calibrationRef.current[`device:${selectedDeviceData.id}`]?.rot ?? 0;
+        model.rotation.y = base + ((angle + dbgRot) * Math.PI) / 180;
       }
     }
   };
@@ -2074,8 +2335,9 @@ export function Scene3D(props: Props) {
       const valid = !!room && furnitureFitsRoom(room, f.x, f.y, w, h, angle)
         && !furnitureOverlapsOthers(f.x, f.y, w, h, angle, f.roomId, f.id, furniture, types);
       if (!valid) {
-        // 旋转后会越界或穿模：回退预览，保持原角度
+        // 旋转后会越界或穿模：回退预览，保持原角度，并提示原因
         previewSelectedAngle(persistedAngle);
+        props.onNotice?.("旋转后会超出房间或与同房间家具重叠，已保持原角度", true);
         return;
       }
       void props.onRotateFurniture(f.id, angle);
@@ -2093,6 +2355,7 @@ export function Scene3D(props: Props) {
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
+      if (debugMode) return;
       const target = ev.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" || target.isContentEditable)) return;
@@ -2110,7 +2373,10 @@ export function Scene3D(props: Props) {
         const h = t?.h ?? 60;
         const valid = !!room && furnitureFitsRoom(room, f.x, f.y, w, h, next)
           && !furnitureOverlapsOthers(f.x, f.y, w, h, next, f.roomId, f.id, furniture, types);
-        if (!valid) return;
+        if (!valid) {
+          props.onNotice?.("旋转后会超出房间或与同房间家具重叠，已保持原角度", true);
+          return;
+        }
         ev.preventDefault();
         void props.onRotateFurniture(f.id, next);
       } else if (selectedDevice) {
@@ -2122,8 +2388,8 @@ export function Scene3D(props: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedFurniture, selectedDevice, furniture, devices, rooms, types,
-      props.onRotateFurniture, props.onRotateDevice]);
+  }, [selectedFurniture, selectedDevice, furniture, devices, rooms, types, debugMode,
+      props.onRotateFurniture, props.onRotateDevice, props.onNotice]);
 
   return (
     <div className="scene3d">
@@ -2170,7 +2436,7 @@ export function Scene3D(props: Props) {
                 <div><span>数据传感器</span><b>{devices.length - renderable} 个</b></div>
               </div>
             )}
-            <p className="scene3d-tip">拖动空白旋转视角 · 拖动设备或家具移动 · 选中后 Q/E 每次转 5°（Shift 转 1°）· Esc 退出</p>
+            <p className="scene3d-tip">拖动空白旋转视角 · 拖动设备或家具移动 · 选中后 Q/E 每次转 5°（Shift 转 1°）· 右上角「调试」可微调模型偏移 · Esc 退出</p>
             <div className="scene3d-time-row" title="光照时间会实时影响太阳、天空和阴影">
               <span>光照时间</span>
               <input type="range" min={0} max={24} step={0.25} value={Number(timeOfDay.toFixed(2))}
@@ -2194,9 +2460,76 @@ export function Scene3D(props: Props) {
         <button className="icon-btn text" onClick={() => presetRef.current?.("top")}
           title="切换到正俯视角">俯视</button>
         <button className="icon-btn text" onClick={() => resetRef.current()}>环视复位</button>
+        <button type="button" className={debugMode ? "icon-btn text active" : "icon-btn text"}
+          aria-pressed={debugMode}
+          title="调试模式：选中设备或家具后微调其模型显示偏移（仅保存在本机浏览器）"
+          onClick={() => setDebugMode((v) => !v)}>{debugMode ? "退出调试" : "调试"}</button>
         <button className="icon-btn text" onClick={onExit}>退出 3D</button>
       </div>
-      {canRotate && (
+      {debugMode && (
+        <div className="scene3d-debug" role="region" aria-label="3D 模型调试校准">
+          <div className="dbg-head">
+            <b>调试模式 · 模型校准</b>
+            <span className="dbg-sub">仅本机保存 · Esc 退出</span>
+          </div>
+          {debugKey ? (
+            debugNoModel ? (
+              <p className="dbg-hint">「{debugName}」只提供数据，没有 3D 模型可校准；请选择设备或家具。</p>
+            ) : (
+              <>
+                <p className="dbg-target" title={debugKey}>
+                  当前对象：{debugName} <code>{debugKey}</code>
+                </p>
+                <div className="dbg-steps" role="group" aria-label="调整步长">
+                  <span>步长</span>
+                  {[0.5, 1, 5, 10].map((v) => (
+                    <button key={v} type="button"
+                      className={debugStep === v ? "dbg-chip active" : "dbg-chip"}
+                      aria-pressed={debugStep === v}
+                      onClick={() => setDebugStep(v)}>{v}</button>
+                  ))}
+                  <span className="dbg-unit">cm / °</span>
+                </div>
+                {([
+                  ["dx", "X 水平", "向东为正（平面图 X 轴）"],
+                  ["dy", "Y 水平", "向南为正（平面图 Y 轴）"],
+                  ["dz", "Z 高度", "向上为正"],
+                  ["rot", "旋转", "顺时针为正（度）"],
+                ] as [keyof DebugOffset, string, string][]).map(([field, label, hint]) => (
+                  <div className="dbg-row" key={field}>
+                    <span className="dbg-label" title={hint}>{label}</span>
+                    <button type="button" className="dbg-btn" aria-label={`${label} 减少`}
+                      onClick={() => nudgeDebug(field, -debugStep)}>−</button>
+                    <input className="dbg-num" type="number" step={debugStep}
+                      value={Number(debugOffset[field].toFixed(2))}
+                      aria-label={`${label} 偏移`}
+                      onChange={(e) => setDebugValue(field, Number(e.target.value))} />
+                    <button type="button" className="dbg-btn" aria-label={`${label} 增加`}
+                      onClick={() => nudgeDebug(field, debugStep)}>+</button>
+                    <span className="dbg-unit">{field === "rot" ? "°" : "cm"}</span>
+                  </div>
+                ))}
+                <p className="dbg-hint">
+                  方向键调整 X/Y · [ ] 调整高度 · , . 调整旋转（按住 Shift 为 5 倍步长）；
+                  调试模式下模型拖动已禁用，可在空白处拖动旋转视角。
+                </p>
+                <div className="dbg-actions">
+                  <button type="button" className="btn small ghost" onClick={() => resetOffsets(debugKey)}>重置此对象</button>
+                  <button type="button" className="btn small ghost" onClick={() => resetOffsets()}>全部重置</button>
+                  <button type="button" className="btn small ghost" onClick={() => void handleCopyCalibration()}>复制配置</button>
+                  {copyTip && <span className="dbg-tip" role="status">{copyTip}</span>}
+                </div>
+              </>
+            )
+          ) : (
+            <p className="dbg-hint">
+              在 3D 场景中点击设备或家具选中后，用面板按钮 / 方向键微调它的模型显示位置与朝向；
+              偏移只影响本机显示，不改变房间、设备与家具的业务坐标。
+            </p>
+          )}
+        </div>
+      )}
+      {canRotate && !debugMode && (
         <div className="scene3d-rotate" role="group" aria-label="旋转选中对象">
           <button className="icon-btn text" onClick={() => rotateSelected(-5)}
             title="逆时针 5°（Shift+Q 为 1°）">↺ −5°</button>

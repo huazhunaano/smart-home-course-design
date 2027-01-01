@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Component, Suspense, lazy, useMemo, useState, type ReactNode } from "react";
 import type {
   Device, DeviceType, EnvSample, Floor, Furniture, FurnitureType, Opening, OutdoorWeather, Room,
 } from "../types";
@@ -9,6 +9,36 @@ import { AddDialog } from "../components/AddDialog";
 import { promptAction } from "../components/ConfirmDialog";
 
 const Scene3D = lazy(() => import("../components/Scene3D").then((m) => ({ default: m.Scene3D })));
+
+/** 3D 懒加载/运行时异常兜底：避免整页白屏，可重试或返回 2D */
+class Scene3DBoundary extends Component<
+  { onExit: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: unknown) {
+    console.error("Scene3D 渲染失败", error);
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="scene3d">
+        <div className="scene3d-error" role="alert">
+          <b>3D 沙盘加载失败</b>
+          <span>可能是网络中断或浏览器图形环境异常，可重试或先回到 2D 平面图。</span>
+          <span>
+            <button className="btn small" onClick={() => this.setState({ failed: false })}>重试</button>
+            {" "}
+            <button className="btn small ghost" onClick={this.props.onExit}>返回 2D</button>
+          </span>
+        </div>
+      </div>
+    );
+  }
+}
 
 type Props = {
   allRooms: Room[];
@@ -248,14 +278,17 @@ export function RoomsPage(props: Props) {
                 <span>管理员可在“空间管理”添加房间，或在“运行配置 → 演示数据”切回完整演示数据。</span>
               </div>
             ) : view3d ? (
-              <Suspense fallback={<div className="scene3d scene3d-loading">正在载入 3D 沙盘…</div>}>
-                <Scene3D
+              <Scene3DBoundary onExit={props.onToggle3D}>
+                <Suspense fallback={<div className="scene3d scene3d-loading">正在载入 3D 沙盘…</div>}>
+                  <Scene3D
                   key={theme}
                   rooms={floorRooms}
                   devices={floorDevices}
                   furniture={floorFurniture}
                   types={types}
                   openings={floorOpenings}
+                  floorId={props.selectedFloor}
+                  onNotice={props.notify}
                   selectedRoom={selectedRoom}
                   selectedDevice={selectedDevice}
                   selectedFurniture={selectedFurniture}
@@ -277,8 +310,9 @@ export function RoomsPage(props: Props) {
                   onRotateFurniture={props.onSetFurnitureRotation}
                   onRotateDevice={props.onRotateDevice}
                   onExit={props.onToggle3D}
-                />
-              </Suspense>
+                  />
+                </Suspense>
+              </Scene3DBoundary>
             ) : (
               <FloorPlan
                 rooms={floorRooms}

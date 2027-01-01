@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { Device, Furniture, FurnitureType, Opening, Room } from "../types";
-import { FURNITURE_DRAG_TYPE, bbox, centroid, devicePositions, pointInPolygon } from "../layout";
+import {
+  FURNITURE_DRAG_TYPE, bbox, centroid, devicePositions, furnitureFitsRoom, furnitureOverlapsOthers,
+  pointInPolygon,
+} from "../layout";
 import { DeviceIcon } from "./icons";
 import { FurnitureGlyph } from "./FurnitureGlyph";
 
@@ -176,7 +179,11 @@ export function FloorPlan(props: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const finishing = useRef(false);
-  const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [drag, setDrag] = useState<{
+    id: string; x: number; y: number; startX: number; startY: number;
+    clientX: number; clientY: number; moved: boolean;
+  } | null>(null);
+  const blockedNotice = useRef(false);
   const [hover, setHover] = useState<string | null>(null);
   const [hoverFurniture, setHoverFurniture] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
@@ -553,18 +560,43 @@ export function FloorPlan(props: Props) {
                   e.stopPropagation();
                   (e.target as Element).setPointerCapture(e.pointerId);
                   props.onSelectFurniture(f.id);
-                  setDrag({ id: f.id, x: p.x, y: p.y });
+                  blockedNotice.current = false;
+                  setDrag({
+                    id: f.id, x: p.x, y: p.y, startX: p.x, startY: p.y,
+                    clientX: e.clientX, clientY: e.clientY, moved: false,
+                  });
                 }}
                 onPointerMove={(e) => {
                   if (!drag || drag.id !== f.id) return;
+                  if (!drag.moved && Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 3) return;
                   const [mx, my] = toSvg(e.clientX, e.clientY);
                   const [nx, ny] = snapFurniture(mx - w / 2, my - h / 2, w, h,
                                                   allWalls, e.altKey);
-                  setDrag({ id: f.id, x: nx, y: ny });
+                  // 与 3D 同一套约束：不得移出所属房间，也不得与同房间其他家具重叠
+                  const room = rooms.find((item) => item.id === f.roomId);
+                  if (room) {
+                    const valid = furnitureFitsRoom(room, nx, ny, w, h, f.rotation)
+                      && !furnitureOverlapsOthers(nx, ny, w, h, f.rotation, f.roomId, f.id, furniture, types);
+                    if (!valid) {
+                      if (!blockedNotice.current) {
+                        blockedNotice.current = true;
+                        props.onDropNotice?.(`「${f.name}」不能移出房间或与其他家具重叠`, true);
+                      }
+                      return;
+                    }
+                  }
+                  setDrag((prev) => (prev && prev.id === f.id
+                    ? { ...prev, x: nx, y: ny, moved: true } : prev));
                 }}
                 onPointerUp={() => {
-                  if (drag && drag.id === f.id) props.onMoveFurniture(f.id, Math.round(drag.x), Math.round(drag.y));
+                  if (drag && drag.id === f.id && drag.moved
+                    && (drag.x !== drag.startX || drag.y !== drag.startY)) {
+                    props.onMoveFurniture(f.id, Math.round(drag.x), Math.round(drag.y));
+                  }
                   setDrag(null);
+                }}
+                onPointerCancel={() => {
+                  setDrag((prev) => (prev && prev.id === f.id ? null : prev));
                 }}
                 style={{ cursor: drawing ? "crosshair" : "grab" }}
                 onMouseEnter={() => setHoverFurniture(f.id)}
