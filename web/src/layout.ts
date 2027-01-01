@@ -1,4 +1,4 @@
-import type { Device, Furniture, FurnitureType, Room } from "./types";
+import type { Device, Furniture, FurnitureType, Opening, Room } from "./types";
 
 /** 家具库拖拽到平面图时使用的自定义 MIME 类型 */
 export const FURNITURE_DRAG_TYPE = "application/x-smarthome-furniture";
@@ -119,7 +119,8 @@ export function devicePositions(
   rooms: Room[],
   devices: Device[],
   furniture: Furniture[],
-  types: FurnitureType[]
+  types: FurnitureType[],
+  openings?: Opening[],
 ): Map<string, [number, number]> {
   const typeMap = new Map(types.map((t) => [t.id, t]));
   const map = new Map<string, [number, number]>();
@@ -128,6 +129,27 @@ export function devicePositions(
     if (typeof d.x === "number" && typeof d.y === "number") {
       map.set(d.id, [d.x, d.y]);
       continue;
+    }
+    // 窗帘：默认吸附到本房间窗户中点（2D 标记与 3D 挂帘位置一致）
+    if (d.type === "curtain") {
+      const wins = (openings ?? []).filter((o) => o.roomId === d.roomId && o.kind === "window");
+      const room = rooms.find((r) => r.id === d.roomId);
+      if (room && wins.length) {
+        const [rcx, rcy] = centroid(room.polygon);
+        let best: [number, number] = [rcx, rcy];
+        let bestD = Infinity;
+        for (const o of wins) {
+          const mx = (o.x1 + o.x2) / 2;
+          const my = (o.y1 + o.y2) / 2;
+          const dist = Math.hypot(mx - rcx, my - rcy);
+          if (dist < bestD) {
+            bestD = dist;
+            best = [mx, my];
+          }
+        }
+        map.set(d.id, best);
+        continue;
+      }
     }
     const bound = furniture.find((f) => f.deviceId === d.id);
     if (bound) {

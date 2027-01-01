@@ -4,13 +4,14 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import type { Device, Furniture, FurnitureType, Opening, Room } from "../types";
-import { bbox, centroid, devicePositions } from "../layout";
+import { bbox, centroid, devicePositions, pointInPolygon } from "../layout";
 
 const CM = 0.01; // 平面图单位 cm → 3D 米
-const WALL_H = 1.2;
+const WALL_H = 2.4; // 真实墙高：家具不再穿出墙体，剖切感由“透视墙”实现
 const WALL_T = 0.1;
-const WINDOW_BOTTOM = 0.42;
-const WINDOW_TOP = 1.08;
+const DOOR_H = 2.0;
+const WINDOW_SILL = 0.9;
+const WINDOW_TOP = 2.1;
 
 // 温湿度、人体、光照、烟感只提供数据，不做 3D 实体
 const SENSOR_TYPES = new Set(["thsensor", "presence", "lux", "smoke"]);
@@ -27,24 +28,24 @@ type ModelSpec = {
 
 // 模型来源与许可见 web/public/models/ATTRIBUTION.md
 const MODEL_SPECS: Record<string, ModelSpec> = {
-  "light-ceiling": { file: "light-ceiling.glb", size: 0.5, mount: "center", y: 1.12 },
-  "light-wall": { file: "light-wall.glb", size: 0.34, mount: "wall", y: 1.0 },
+  "light-ceiling": { file: "light-ceiling.glb", size: 0.5, mount: "center", y: 2.26 },
+  "light-wall": { file: "light-wall.glb", size: 0.34, mount: "wall", y: 1.85 },
   "light-table": { file: "light-table.glb", size: 0.42, mount: "table", y: 0.52 },
-  "light-night": { file: "light-wall.glb", size: 0.3, mount: "wall", y: 0.8 },
-  ac: { file: "ac.glb", size: 0.95, mount: "wall", y: 1.02 },
-  curtain: { file: "curtain.glb", size: 1.05, mount: "wall", y: 0.56 },
+  "light-night": { file: "light-wall.glb", size: 0.3, mount: "wall", y: 1.15 },
+  ac: { file: "ac.glb", size: 0.95, mount: "wall", y: 1.9 },
+  curtain: { file: "curtain.glb", size: 1.05, mount: "wall", y: 1.2 },
   tv: { file: "tv.glb", size: 0.92, mount: "table", y: 0.5 },
   speaker: { file: "speaker.glb", size: 0.34, mount: "floor" },
   purifier: { file: "purifier.glb", size: 0.62, mount: "floor" },
   robot: { file: "robot.glb", size: 0.35, mount: "floor" },
-  hood: { file: "hood.glb", size: 0.8, mount: "wall", y: 1.0 },
+  hood: { file: "hood.glb", size: 0.8, mount: "wall", y: 1.55 },
   dishwasher: { file: "dishwasher.glb", size: 0.85, mount: "floor" },
   ricecooker: { file: "ricecooker.glb", size: 0.32, mount: "table", y: 0.72 },
   fridge: { file: "fridge.glb", size: 1.85, mount: "floor" },
-  socket: { file: "socket.glb", size: 0.14, mount: "wall", y: 0.35 },
+  socket: { file: "socket.glb", size: 0.14, mount: "wall", y: 0.32 },
   waterheater: { file: "waterheater.glb", size: 0.82, mount: "floor" },
   washer: { file: "washer.glb", size: 0.9, mount: "floor" },
-  lock: { file: "lock.glb", size: 0.26, mount: "wall", y: 1.0 },
+  lock: { file: "lock.glb", size: 0.26, mount: "wall", y: 1.05 },
 };
 
 const MODEL_BY_TYPE: Record<string, string> = {
@@ -102,21 +103,18 @@ const FURNITURE_MODEL_BY_ICON: Record<string, string> = {
   desk: "desk.glb",
   nightstand: "nightstand.glb",
 };
-// 家具高度（米）：真实尺寸按 1.2m 剖切墙高封顶，避免衣柜、床头板穿出墙体
-const FURNITURE_MODEL_H: Record<string, number> = {
-  sofa: 0.84,
-  bed_double: 1.02,
-  bed_single: 0.98,
-  wardrobe: 1.9,
-  dining_table: 0.92,
-  tv_cabinet: 0.45,
-  desk: 0.72,
-  nightstand: 0.5,
+// 家具高度（米）：取模型原生高度作为占位盒与桌面设备高度的估算值；
+// 加载后按“足迹等比缩放”计算真实高度，不再纵向拉伸，比例与墙体（2.4m）关系准确
+const FURNITURE_H: Record<string, number> = {
+  sofa: 0.48,
+  bed_double: 0.98,
+  bed_single: 0.92,
+  wardrobe: 1.72,
+  dining_table: 0.66,
+  tv_cabinet: 0.33,
+  desk: 0.68,
+  nightstand: 0.33,
 };
-const FURNITURE_HEIGHT_CAP = WALL_H - 0.08;
-const FURNITURE_H: Record<string, number> = Object.fromEntries(
-  Object.entries(FURNITURE_MODEL_H).map(([key, value]) => [key, Math.min(value, FURNITURE_HEIGHT_CAP)]),
-);
 const PROP_BASE = `${import.meta.env.BASE_URL}models/furniture/`;
 const propModelCache = new Map<string, Promise<THREE.Group>>();
 /** 家具、门、窗等沙盘道具模型加载（含缓存） */
@@ -286,6 +284,57 @@ function resolveDeviceAnchor(
     [px, py] = centroid(room.polygon);
   }
   return { x: wx(px), z: wz(py), rot: 0 };
+}
+
+/** 家具旋转后的四角（平面图坐标 cm） */
+function furnitureCorners(x: number, y: number, w: number, h: number, rotation: number): [number, number][] {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const rad = (rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const out: [number, number][] = [];
+  for (const [px, py] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] as [number, number][]) {
+    out.push([
+      cx + (px - cx) * cos - (py - cy) * sin,
+      cy + (px - cx) * sin + (py - cy) * cos,
+    ]);
+  }
+  return out;
+}
+
+function furnitureFitsRoom(room: Room, x: number, y: number, w: number, h: number, rotation: number): boolean {
+  const corners = furnitureCorners(x, y, w, h, rotation);
+  if (!corners.every(([px, py]) => pointInPolygon(px, py, room.polygon))) return false;
+  const cx = corners.reduce((sum, point) => sum + point[0], 0) / 4;
+  const cy = corners.reduce((sum, point) => sum + point[1], 0) / 4;
+  return pointInPolygon(cx, cy, room.polygon);
+}
+
+/** 旋转后的包围盒（cm） */
+function furnitureAabb(x: number, y: number, w: number, h: number, rotation: number) {
+  const corners = furnitureCorners(x, y, w, h, rotation);
+  const xs = corners.map((p) => p[0]);
+  const ys = corners.map((p) => p[1]);
+  return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
+}
+
+/** 与同房间其他家具的包围盒是否重叠（2cm 容差，允许贴合） */
+function furnitureOverlapsOthers(
+  x: number, y: number, w: number, h: number, rotation: number,
+  roomId: string, excludeId: string, furniture: Furniture[], types: FurnitureType[],
+): boolean {
+  const a = furnitureAabb(x, y, w, h, rotation);
+  for (const item of furniture) {
+    if (item.id === excludeId || item.roomId !== roomId) continue;
+    const t = types.find((tp) => tp.id === item.typeId);
+    const b = furnitureAabb(item.x, item.y, t?.w ?? 80, t?.h ?? 60, item.rotation);
+    if (Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1) > 2
+      && Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1) > 2) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function furnitureTopY(device: Device, furniture: Furniture[], types: FurnitureType[]): number | undefined {
@@ -624,6 +673,7 @@ export function Scene3D(props: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const labelsHostRef = useRef<HTMLDivElement | null>(null);
   const resetRef = useRef<() => void>(() => {});
+  const presetRef = useRef<((kind: "orbit" | "top") => void) | null>(null);
   const markers = useRef(new Map<string, Marker>());
   const roomVisuals = useRef(new Map<string, RoomVisual>());
   const furnitureMeshes = useRef(new Map<string, THREE.Object3D>());
@@ -636,6 +686,8 @@ export function Scene3D(props: Props) {
   const selectedRef = useRef(selectedDevice);
   selectedRef.current = selectedDevice;
   const [draftAngle, setDraftAngle] = useState<number | null>(null);
+  // HUD 模式：auto=选中对象时自动展开，open/collapsed 为用户手动指定
+  const [hudMode, setHudMode] = useState<"auto" | "open" | "collapsed">("auto");
   const [timeOfDay, setTimeOfDay] = useState<number>(() => currentTimeOfDay());
   const [liveSync, setLiveSync] = useState(true);
   const timeRef = useRef(timeOfDay);
@@ -731,6 +783,17 @@ export function Scene3D(props: Props) {
       controls.target.copy(savedView.target);
     }
     controls.update();
+    // 视角预设：环视（默认）与俯视
+    presetRef.current = (kind) => {
+      if (kind === "top") {
+        camera.position.set(target.x, Math.max(span * 0.95, dist * 0.98), target.z + 0.02);
+      } else {
+        camera.position.copy(home);
+      }
+      controls.target.copy(target);
+      controls.update();
+      viewRef.current = { position: camera.position.clone(), target: controls.target.clone() };
+    };
 
     const hemi = new THREE.HemisphereLight(
       cssColor("--scene-light", 0xffffff), cssColor("--scene-ground-light", 0xe0e0e0), 1.45);
@@ -855,6 +918,11 @@ export function Scene3D(props: Props) {
       return { ...o, dx, dy, len: Math.hypot(dx, dy) };
     }).filter((o) => o.len > 0.1 && o.len < 300);
     const seenWalls = new Set<string>();
+    // 透视墙：按相机方位淡出挡住视线的墙体（成熟家居 3D 视图的常见做法）
+    const fadeWalls: {
+      mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial;
+      edgeMat: THREE.LineBasicMaterial | null; normal: THREE.Vector3; mid: THREE.Vector3;
+    }[] = [];
     for (const room of rooms) {
       const segs: number[][] = room.walls && room.walls.length
         ? room.walls
@@ -884,6 +952,17 @@ export function Scene3D(props: Props) {
           const hi = Math.min(lenCm, Math.max(t1, t2));
           if (hi - lo > 0.1) cuts.push({ lo, hi, kind: o.kind });
         }
+        // 计算墙段朝外法线（世界坐标）：相机位于外侧时该墙淡出，保证室内可见
+        const segMidX = axCm + ux * (lenCm / 2);
+        const segMidY = ayCm + uy * (lenCm / 2);
+        const [rcx, rcy] = centroid(room.polygon);
+        let npx = -uy;
+        let npy = ux;
+        if ((rcx - segMidX) * npx + (rcy - segMidY) * npy > 0) {
+          npx = -npx;
+          npy = -npy;
+        }
+        const outward = new THREE.Vector3(-npx, 0, npy);
         const addWallPiece = (startCm: number, endCm: number, height: number, baseY = 0) => {
           const pieceLen = (endCm - startCm) * CM;
           if (pieceLen <= 0.005 || height <= 0.005) return;
@@ -892,6 +971,14 @@ export function Scene3D(props: Props) {
           wall.position.set(wx(axCm + ux * mid), baseY + height / 2, wz(ayCm + uy * mid));
           wall.rotation.y = Math.atan2(uy, ux);
           scene.add(wall);
+          const edge = wall.children[0] as THREE.LineSegments | undefined;
+          fadeWalls.push({
+            mesh: wall,
+            mat: wall.material as THREE.MeshStandardMaterial,
+            edgeMat: (edge?.material as THREE.LineBasicMaterial) ?? null,
+            normal: outward,
+            mid: wall.position.clone(),
+          });
         };
         if (cuts.length === 0) {
           addWallPiece(0, lenCm, WALL_H);
@@ -909,9 +996,14 @@ export function Scene3D(props: Props) {
           if (t1 - t0 < 0.05) continue;
           const mid = (t0 + t1) / 2;
           const covering = cuts.filter((c) => mid >= c.lo && mid <= c.hi);
-          if (covering.some((c) => c.kind === "door")) continue;
+          if (covering.some((c) => c.kind === "door")) {
+            // 门洞：留 2.0–2.4m 过梁
+            addWallPiece(t0, t1, WALL_H - DOOR_H, DOOR_H);
+            continue;
+          }
           if (covering.some((c) => c.kind === "window")) {
-            addWallPiece(t0, t1, WINDOW_BOTTOM, 0);
+            // 窗洞：0.9m 窗台墙 + 2.1–2.4m 过梁
+            addWallPiece(t0, t1, WINDOW_SILL, 0);
             addWallPiece(t0, t1, WALL_H - WINDOW_TOP, WINDOW_TOP);
           } else {
             addWallPiece(t0, t1, WALL_H, 0);
@@ -938,7 +1030,7 @@ export function Scene3D(props: Props) {
       nz /= nl;
       const isDoor = opening.kind === "door";
       const holder = new THREE.Group();
-      holder.position.set(midX, isDoor ? 0 : WINDOW_BOTTOM, midZ);
+      holder.position.set(midX, isDoor ? 0 : WINDOW_SILL, midZ);
       holder.rotation.y = Math.atan2(-(bz - az), bx - ax);
       scene.add(holder);
       void loadPropModel(isDoor ? "door.glb" : "window.glb").then((source) => {
@@ -966,12 +1058,14 @@ export function Scene3D(props: Props) {
           }
           mesh.castShadow = !transparent;
         });
-        const targetH = isDoor ? WALL_H : WINDOW_TOP - WINDOW_BOTTOM;
+        const targetH = isDoor ? DOOR_H : WINDOW_TOP - WINDOW_SILL;
         const bounds = new THREE.Box3().setFromObject(content);
         const size = bounds.getSize(new THREE.Vector3());
         const sx = len / (size.x || 1);
         const sy = targetH / (size.y || 1);
-        content.scale.set(sx, sy, Math.max(0.7, Math.min(1.4, sx)));
+        // 深度不超过墙厚，避免门框/窗框从墙体两侧凸出
+        const sz = Math.max(0.5, Math.min(sx, (WALL_T * 0.92) / (size.z || 1)));
+        content.scale.set(sx, sy, sz);
         bounds.setFromObject(content);
         const center = bounds.getCenter(new THREE.Vector3());
         content.position.x -= center.x;
@@ -1022,10 +1116,15 @@ export function Scene3D(props: Props) {
             if (mm.transparent) mm.depthWrite = false;
           }
         });
-        const targetH = FURNITURE_H[model.key] ?? h;
         const bounds = new THREE.Box3().setFromObject(content);
         const size = bounds.getSize(new THREE.Vector3());
-        content.scale.set(w / (size.x || 1), targetH / (size.y || 1), d / (size.z || 1));
+        // 等比缩放：足迹贴合平面图尺寸，高度随比例自然得出且不超过墙高
+        const fit = Math.min(
+          w / (size.x || 1),
+          d / (size.z || 1),
+          (WALL_H - 0.06) / (size.y || 1),
+        );
+        content.scale.setScalar(fit);
         bounds.setFromObject(content);
         const center = bounds.getCenter(new THREE.Vector3());
         content.position.x -= center.x;
@@ -1038,7 +1137,7 @@ export function Scene3D(props: Props) {
 
     // 设备标记：只渲染可控设备；传感器不进入 3D
     markers.current.clear();
-    const positions = devicePositions(rooms, devices, furniture, types);
+    const positions = devicePositions(rooms, devices, furniture, types, openings);
     const poleGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.55, 10);
     const ballGeo = new THREE.SphereGeometry(1, 18, 12);
     const ringGeo = new THREE.RingGeometry(0.12, 0.16, 28);
@@ -1168,6 +1267,94 @@ export function Scene3D(props: Props) {
       }).catch(() => undefined);
     };
 
+    // 窗帘匹配：找到与窗帘标记点最近的同房间窗户，按窗户尺寸/位置挂帘
+    const matchWindowOpening = (room: Room, fx: number, fy: number) => {
+      let best: {
+        len: number; midX: number; midZ: number; nx: number; nz: number; rot: number;
+      } | null = null;
+      let bestD = Infinity;
+      for (const o of openings) {
+        if (o.roomId !== room.id || o.kind !== "window") continue;
+        const mx = (o.x1 + o.x2) / 2;
+        const my = (o.y1 + o.y2) / 2;
+        const dist = Math.hypot(mx - fx, my - fy);
+        if (dist >= bestD) continue;
+        bestD = dist;
+        const midWX = (wx(o.x1) + wx(o.x2)) / 2;
+        const midWZ = (wz(o.y1) + wz(o.y2)) / 2;
+        const [rcx, rcy] = centroid(room.polygon);
+        let nx = wx(rcx) - midWX;
+        let nz = wz(rcy) - midWZ;
+        const nl = Math.hypot(nx, nz) || 1;
+        nx /= nl;
+        nz /= nl;
+        best = {
+          len: Math.hypot(o.x2 - o.x1, o.y2 - o.y1) * CM,
+          midX: midWX, midZ: midWZ, nx, nz,
+          rot: Math.atan2(-(wz(o.y2) - wz(o.y1)), wx(o.x2) - wx(o.x1)),
+        };
+      }
+      return best;
+    };
+    const attachCurtainToWindow = (
+      device: Device,
+      match: NonNullable<ReturnType<typeof matchWindowOpening>>,
+      yaw: number,
+      marker: Marker,
+    ) => {
+      // 宽度略宽于窗洞并向两侧对称延伸；挂点在窗顶上方；帘底距地 5cm
+      const width = Math.min(match.len + 0.12, match.len * 1.35);
+      const rodY = Math.min(WINDOW_TOP + 0.15, WALL_H - 0.1);
+      const height = rodY - 0.05;
+      const holder = new THREE.Group();
+      holder.position.set(
+        match.midX + match.nx * (WALL_T / 2 + 0.075),
+        rodY,
+        match.midZ + match.nz * (WALL_T / 2 + 0.075),
+      );
+      holder.rotation.y = match.rot + yaw;
+      holder.scale.setScalar(device.id === selectedRef.current ? 1.06 : 1);
+      holder.userData.deviceId = device.id;
+      scene.add(holder);
+      marker.model = holder;
+      void loadPropModel("curtain.glb").then((source) => {
+        if (disposed) return;
+        const content = source.clone(true);
+        content.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.castShadow = true;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const cloned = mats.map((m) => m.clone());
+          mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+          for (const m of cloned) {
+            const mm = m as THREE.MeshStandardMaterial;
+            if (mm.name.toLowerCase().includes("glass") || mm.transparent) {
+              mm.transparent = true;
+              mm.opacity = Math.min(mm.opacity ?? 1, 0.35);
+              mm.depthWrite = false;
+            }
+          }
+        });
+        const bounds = new THREE.Box3().setFromObject(content);
+        const size = bounds.getSize(new THREE.Vector3());
+        const sx = width / (size.x || 1);
+        const sy = height / (size.y || 1);
+        const sz = Math.max(0.5, Math.min(1.4, sx, 0.16 / (size.z || 1)));
+        content.scale.set(sx, sy, sz);
+        bounds.setFromObject(content);
+        const center = bounds.getCenter(new THREE.Vector3());
+        content.position.x -= center.x;
+        content.position.z -= center.z;
+        content.position.y -= bounds.max.y; // 顶部对齐挂杆，自然垂到帘底
+        holder.add(content);
+        marker.pole.visible = false;
+        marker.ball.visible = false;
+        marker.hit.position.set(holder.position.x, rodY - height / 2, holder.position.z);
+        marker.hit.scale.setScalar(Math.min(0.4, Math.max(0.2, width * 0.4)));
+      }).catch(() => undefined);
+    };
+
     for (const d of devices.filter(canRender)) {
       const room = rooms.find((r) => r.id === d.roomId);
       if (!room) continue;
@@ -1222,7 +1409,18 @@ export function Scene3D(props: Props) {
       pickables.push(hit);
 
       markers.current.set(d.id, { ball, pole, hit, ring, halo, roomId: d.roomId });
-      attachModel(d, kind, spec, anchor, markers.current.get(d.id)!);
+      if (d.type === "curtain") {
+        const [fx, fy] = positions.get(d.id) ?? centroid(room.polygon);
+        const match = matchWindowOpening(room, fx, fy);
+        if (match) {
+          attachCurtainToWindow(d, match, (Number(d.rotation ?? 0) * Math.PI) / 180,
+            markers.current.get(d.id)!);
+        } else {
+          attachModel(d, kind, spec, anchor, markers.current.get(d.id)!);
+        }
+      } else {
+        attachModel(d, kind, spec, anchor, markers.current.get(d.id)!);
+      }
       if (d.type === "light") {
         const marker = markers.current.get(d.id)!;
         const point = new THREE.PointLight(0xffe4c0, 0, 5.5, 2);
@@ -1247,13 +1445,13 @@ export function Scene3D(props: Props) {
         let beam: THREE.Mesh | null = null;
         let beamMat: THREE.MeshBasicMaterial | null = null;
         if (spec?.mount === "center") {
-          const beamGeo = new THREE.ConeGeometry(0.85, 1.15, 24, 1, true);
+          const beamGeo = new THREE.ConeGeometry(0.95, 2.05, 24, 1, true);
           beamMat = new THREE.MeshBasicMaterial({
             color: 0xffe4c0, transparent: true, opacity: 0,
             blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
           });
           beam = new THREE.Mesh(beamGeo, beamMat);
-          beam.position.set(point.position.x, point.position.y - 0.575, point.position.z);
+          beam.position.set(point.position.x, point.position.y - 1.025, point.position.z);
           beam.visible = false;
           scene.add(beam);
           disposables.push(beamGeo, beamMat);
@@ -1428,8 +1626,14 @@ export function Scene3D(props: Props) {
       if (drag.kind === "furniture") {
         const nx = Math.max(0, Math.min(1200 - drag.widthCm, Math.round(drag.originX + dxCm)));
         const ny = Math.max(0, Math.min(800 - drag.heightCm, Math.round(drag.originY + dyCm)));
-        drag.lastX = nx;
-        drag.lastY = ny;
+        // 边界与碰撞校验：越出房间或与其他家具穿模时保持上一个合法位置
+        const valid = furnitureFitsRoom(drag.room, nx, ny, drag.widthCm, drag.heightCm, drag.rotation)
+          && !furnitureOverlapsOthers(nx, ny, drag.widthCm, drag.heightCm, drag.rotation,
+            drag.room.id, drag.id, furniture, types);
+        if (valid) {
+          drag.lastX = nx;
+          drag.lastY = ny;
+        }
       } else {
         const nx = Math.max(0, Math.min(1200, Math.round(drag.originX + dxCm)));
         const ny = Math.max(0, Math.min(800, Math.round(drag.originY + dyCm)));
@@ -1490,6 +1694,19 @@ export function Scene3D(props: Props) {
       for (const m of markers.current.values()) {
         if (m.halo.visible) m.halo.scale.setScalar(1 + Math.sin(t * 2.4) * 0.08);
       }
+      // 透视墙：相机在墙外侧时淡出，保证室内与家具始终可见
+      for (const item of fadeWalls) {
+        const dx = camera.position.x - item.mid.x;
+        const dz = camera.position.z - item.mid.z;
+        const faded = dx * item.normal.x + dz * item.normal.z > 0;
+        const opacity = faded ? 0.16 : 1;
+        if (item.mat.opacity !== opacity) {
+          item.mat.opacity = opacity;
+          item.mat.depthWrite = !faded;
+          item.mesh.castShadow = !faded;
+          if (item.edgeMat) item.edgeMat.opacity = faded ? 0.1 : 0.7;
+        }
+      }
       controls.update();
       updateLabels();
       renderer.render(scene, camera);
@@ -1502,6 +1719,7 @@ export function Scene3D(props: Props) {
         target: controls.target.clone(),
       };
       disposed = true;
+      presetRef.current = null;
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();
@@ -1624,6 +1842,13 @@ export function Scene3D(props: Props) {
   const on = selectedDeviceData?.state?.power === true;
   const sensorSelected = !!selectedDeviceData && !canRender(selectedDeviceData);
   const selectedFurnitureData = furniture.find((f) => f.id === selectedFurniture) ?? null;
+  const hudExpanded = hudMode === "open"
+    || (hudMode === "auto" && (!!selectedDeviceData || !!selectedFurnitureData));
+  const hudBrief = selectedDeviceData
+    ? `${rooms.find((r) => r.id === selectedDeviceData.roomId)?.name ?? ""} · ${selectedDeviceData.name}`
+    : selectedFurnitureData
+      ? `${rooms.find((r) => r.id === selectedFurnitureData.roomId)?.name ?? ""} · ${selectedFurnitureData.name}`
+      : `${selectedRoomData?.name ?? "全屋"} · ${renderable} 台可控设备 · ${furniture.length} 件家具`;
   const canRotate = !!selectedFurnitureData || (!!selectedDeviceData && canRender(selectedDeviceData));
   const persistedAngle = selectedFurnitureData
     ? selectedFurnitureData.rotation
@@ -1659,7 +1884,19 @@ export function Scene3D(props: Props) {
     const angle = normalizeAngle(value);
     setDraftAngle(null);
     if (selectedFurnitureData) {
-      void props.onRotateFurniture(selectedFurnitureData.id, angle);
+      const f = selectedFurnitureData;
+      const t = types.find((item) => item.id === f.typeId);
+      const room = rooms.find((item) => item.id === f.roomId);
+      const w = t?.w ?? 80;
+      const h = t?.h ?? 60;
+      const valid = !!room && furnitureFitsRoom(room, f.x, f.y, w, h, angle)
+        && !furnitureOverlapsOthers(f.x, f.y, w, h, angle, f.roomId, f.id, furniture, types);
+      if (!valid) {
+        // 旋转后会越界或穿模：回退预览，保持原角度
+        previewSelectedAngle(persistedAngle);
+        return;
+      }
+      void props.onRotateFurniture(f.id, angle);
     } else if (selectedDeviceData) {
       void props.onRotateDevice(selectedDeviceData.id, angle);
     }
@@ -1685,6 +1922,13 @@ export function Scene3D(props: Props) {
         const f = furniture.find((item) => item.id === selectedFurniture);
         if (!f) return;
         const next = normalizeAngle(f.rotation + delta);
+        const t = types.find((item) => item.id === f.typeId);
+        const room = rooms.find((item) => item.id === f.roomId);
+        const w = t?.w ?? 80;
+        const h = t?.h ?? 60;
+        const valid = !!room && furnitureFitsRoom(room, f.x, f.y, w, h, next)
+          && !furnitureOverlapsOthers(f.x, f.y, w, h, next, f.roomId, f.id, furniture, types);
+        if (!valid) return;
         ev.preventDefault();
         void props.onRotateFurniture(f.id, next);
       } else if (selectedDevice) {
@@ -1703,56 +1947,71 @@ export function Scene3D(props: Props) {
     <div className="scene3d">
       <div className="scene3d-host" ref={hostRef} />
       <div className="scene3d-labels" ref={labelsHostRef} />
-      <div className="scene3d-hud">
-        <div className="scene3d-title">
-          <b>{selectedDeviceData?.name ?? selectedFurnitureData?.name ?? "全屋 3D 沙盘"}</b>
-          <span className={on && !sensorSelected ? "scene3d-state on" : "scene3d-state"}>
-            {sensorSelected ? "仅数据" : selectedFurnitureData ? "可旋转" : selectedDeviceData ? (on ? "已开启" : "已关闭") : "可交互"}
-          </span>
-        </div>
-        <p className="scene3d-room">
-          {selectedDeviceData
-            ? `${rooms.find((r) => r.id === selectedDeviceData.roomId)?.name ?? ""} · 点击其他房间或设备切换`
-            : selectedFurnitureData
-              ? `${rooms.find((r) => r.id === selectedFurnitureData.roomId)?.name ?? ""} · 拖动移动，可用下方滑块/角度精细旋转`
-              : `${selectedRoomData?.name ?? "全屋"} · ${rooms.length} 个空间 · ${renderable} 台可控设备`}
-        </p>
-        {selectedDeviceData ? (
-          sensorSelected ? (
-            <p className="scene3d-tip">该设备只提供数据，不生成 3D 实体；可在右侧面板查看数值。</p>
-          ) : summary.length > 0 && (
-            <div className="scene3d-kv">
-              {summary.map((r) => (
-                <div key={r.k}><span>{r.k}</span><b>{r.v}</b></div>
-              ))}
-            </div>
-          )
-        ) : (
-          <div className="scene3d-kv">
-            <div><span>全屋开启</span><b>{houseOn} / {devices.length}</b></div>
-            <div><span>家具</span><b>{furniture.length} 件</b></div>
-            <div><span>3D 设备</span><b>{renderable} 台</b></div>
-            <div><span>数据传感器</span><b>{devices.length - renderable} 个</b></div>
+      <div className="scene3d-hud" data-open={hudExpanded ? "1" : "0"}>
+        <div className="hud-row">
+          <div className="scene3d-title">
+            <b>{selectedDeviceData?.name ?? selectedFurnitureData?.name ?? "全屋 3D 沙盘"}</b>
+            <span className={on && !sensorSelected ? "scene3d-state on" : "scene3d-state"}>
+              {sensorSelected ? "仅数据" : selectedFurnitureData ? "可旋转" : selectedDeviceData ? (on ? "已开启" : "已关闭") : "可交互"}
+            </span>
           </div>
-        )}
-        <p className="scene3d-tip">拖动空白旋转视角 · 拖动设备或家具移动 · 选中后 Q/E 每次转 5°（Shift 转 1°）· 可用角度滑块精细旋转 · Esc 退出</p>
-        <div className="scene3d-time-row" title="光照时间会实时影响太阳、天空和阴影">
-          <span>光照时间</span>
-          <input type="range" min={0} max={24} step={0.25} value={Number(timeOfDay.toFixed(2))}
-            onChange={(e) => { setLiveSync(false); setTimeOfDay(Number(e.target.value)); }}
-            aria-label="光照时间" />
-          <b>{liveSync ? formatClockSeconds(timeOfDay) : formatClock(timeOfDay)}</b>
-          <button className="icon-btn text" onClick={() => setTimeOfDay(currentTimeOfDay())}
-            title="将光照时间设置为当前时间（仅同步一次）">同步当前</button>
-          <label className="scene3d-live-sync" title="开启后光照时间每秒跟随系统当前时间刷新">
-            <input type="checkbox" checked={liveSync}
-              onChange={(e) => { setLiveSync(e.target.checked); if (e.target.checked) setTimeOfDay(currentTimeOfDay()); }} />
-            <span>{liveSync ? "实时同步中" : "实时同步当前时间"}</span>
-          </label>
+          <button type="button" className="icon-btn hud-toggle" aria-expanded={hudExpanded}
+            aria-controls="scene3d-hud-body" title={hudExpanded ? "收起信息面板" : "展开信息面板"}
+            onClick={() => setHudMode(hudExpanded ? "collapsed" : "open")}>
+            {hudExpanded ? "▾" : "▸"}
+          </button>
         </div>
+        {hudExpanded ? (
+          <div id="scene3d-hud-body">
+            <p className="scene3d-room">
+              {selectedDeviceData
+                ? `${rooms.find((r) => r.id === selectedDeviceData.roomId)?.name ?? ""} · 点击其他房间或设备切换`
+                : selectedFurnitureData
+                  ? `${rooms.find((r) => r.id === selectedFurnitureData.roomId)?.name ?? ""} · 拖动移动，可用下方滑块/角度精细旋转`
+                  : `${selectedRoomData?.name ?? "全屋"} · ${rooms.length} 个空间 · ${renderable} 台可控设备`}
+            </p>
+            {selectedDeviceData ? (
+              sensorSelected ? (
+                <p className="scene3d-tip">该设备只提供数据，不生成 3D 实体；可在右侧面板查看数值。</p>
+              ) : summary.length > 0 && (
+                <div className="scene3d-kv">
+                  {summary.map((r) => (
+                    <div key={r.k}><span>{r.k}</span><b>{r.v}</b></div>
+                  ))}
+                </div>
+              )
+            ) : (
+              <div className="scene3d-kv">
+                <div><span>全屋开启</span><b>{houseOn} / {devices.length}</b></div>
+                <div><span>家具</span><b>{furniture.length} 件</b></div>
+                <div><span>3D 设备</span><b>{renderable} 台</b></div>
+                <div><span>数据传感器</span><b>{devices.length - renderable} 个</b></div>
+              </div>
+            )}
+            <p className="scene3d-tip">拖动空白旋转视角 · 拖动设备或家具移动 · 选中后 Q/E 每次转 5°（Shift 转 1°）· Esc 退出</p>
+            <div className="scene3d-time-row" title="光照时间会实时影响太阳、天空和阴影">
+              <span>光照时间</span>
+              <input type="range" min={0} max={24} step={0.25} value={Number(timeOfDay.toFixed(2))}
+                onChange={(e) => { setLiveSync(false); setTimeOfDay(Number(e.target.value)); }}
+                aria-label="光照时间" />
+              <b>{liveSync ? formatClockSeconds(timeOfDay) : formatClock(timeOfDay)}</b>
+              <button className="icon-btn text" onClick={() => setTimeOfDay(currentTimeOfDay())}
+                title="将光照时间设置为当前时间（仅同步一次）">同步当前</button>
+              <label className="scene3d-live-sync" title="开启后光照时间每秒跟随系统当前时间刷新">
+                <input type="checkbox" checked={liveSync}
+                  onChange={(e) => { setLiveSync(e.target.checked); if (e.target.checked) setTimeOfDay(currentTimeOfDay()); }} />
+                <span>{liveSync ? "实时同步中" : "实时同步当前时间"}</span>
+              </label>
+            </div>
+          </div>
+        ) : (
+          <p className="scene3d-brief">{hudBrief}</p>
+        )}
       </div>
       <div className="scene3d-actions">
-        <button className="icon-btn text" onClick={() => resetRef.current()}>视角复位</button>
+        <button className="icon-btn text" onClick={() => presetRef.current?.("top")}
+          title="切换到正俯视角">俯视</button>
+        <button className="icon-btn text" onClick={() => resetRef.current()}>环视复位</button>
         <button className="icon-btn text" onClick={onExit}>退出 3D</button>
       </div>
       {canRotate && (

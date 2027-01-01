@@ -191,8 +191,8 @@ export function FloorPlan(props: Props) {
   const parentRoom = rooms.find((r) => r.id === (drawParent || props.parentRoomId)) ?? null;
 
   const positions = useMemo(
-    () => devicePositions(rooms, devices, furniture, types),
-    [rooms, devices, furniture, types]
+    () => devicePositions(rooms, devices, furniture, types, props.openings ?? []),
+    [rooms, devices, furniture, types, props.openings]
   );
   const allWalls = useMemo(() => rooms.flatMap((r) => wallsOf(r)), [rooms]);
 

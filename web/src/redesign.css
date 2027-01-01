@@ -713,3 +713,15 @@ label { font-size: 14px; }
   display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; user-select: none;
 }
 .scene3d-time-row .scene3d-live-sync input[type="checkbox"] { margin: 0; accent-color: var(--accent); cursor: pointer; }
+
+/* ---------- 3D 信息面板折叠与控件排布 ---------- */
+.scene3d-hud .hud-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.scene3d-hud .hud-toggle {
+  flex: none; width: 26px; height: 26px; padding: 0; font-size: 13px; line-height: 1;
+  border-radius: 8px; color: var(--sub);
+}
+.scene3d-hud .hud-toggle:hover { color: var(--ink); background: var(--card-2); }
+.scene3d-hud[data-open="0"] { max-width: 250px; }
+.scene3d-hud[data-open="0"] .scene3d-title b { font-size: 13.5px; }
+.scene3d-brief { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--sub); }
+.scene3d-hud .scene3d-room { margin-top: 8px; }
