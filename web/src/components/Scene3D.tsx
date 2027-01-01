@@ -35,7 +35,6 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
   "light-table": { file: "light-table.glb", size: 0.42, mount: "table", y: 0.52 },
   "light-night": { file: "light-wall.glb", size: 0.3, mount: "wall", y: 1.15 },
   ac: { file: "ac.glb", size: 0.95, mount: "wall", y: 1.9 },
-  curtain: { file: "curtain.glb", size: 1.05, mount: "wall", y: 1.2 },
   tv: { file: "tv.glb", size: 0.92, mount: "table", y: 0.5 },
   speaker: { file: "speaker.glb", size: 0.34, mount: "floor" },
   purifier: { file: "purifier.glb", size: 0.62, mount: "floor" },
@@ -53,7 +52,6 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
 const MODEL_BY_TYPE: Record<string, string> = {
   light: "light-ceiling",
   ac: "ac",
-  curtain: "curtain",
   tv: "tv",
   speaker: "speaker",
   purifier: "purifier",
@@ -85,6 +83,25 @@ const CAMERA_VIEW_KEY = "smarthome_3d_cameras_v1";
 type CalibrationMap = Record<string, DebugOffset>;
 type StoredView = { position: [number, number, number]; target: [number, number, number] };
 
+// 默认模型校准参数（调试模式最终调好的值固化于此；仍可在调试面板继续微调，本机 localStorage 覆盖）
+const DEFAULT_CALIBRATION: CalibrationMap = {
+  "furniture:f1": { dx: 44, dy: 53, dz: 0, rot: 0 },
+  "furniture:f4": { dx: 0, dy: 0, dz: 0, rot: 180 },
+  "furniture:f6": { dx: 90, dy: 40, dz: 0, rot: 0 },
+  "furniture:f7": { dx: 50, dy: -70, dz: 0, rot: 180 },
+  "furniture:f13": { dx: 48, dy: 61, dz: 0, rot: 0 },
+  "furniture:f14": { dx: 170, dy: 15, dz: 0, rot: 90 },
+  "furniture:f17": { dx: 34, dy: 94, dz: 0, rot: 0 },
+  "furniture:f20": { dx: 320, dy: 100, dz: 0, rot: 0 },
+  "device:ac.living": { dx: 0, dy: 0, dz: 0, rot: 16 },
+  "device:ac.elder": { dx: -110, dy: -70, dz: 0, rot: -90 },
+  "device:ac.f2.kids": { dx: 0, dy: 0, dz: 0, rot: 5 },
+  "device:washer.balcony": { dx: 70, dy: -200, dz: 0, rot: -10 },
+  "device:dishwasher.kitchen": { dx: -40, dy: 0, dz: 0, rot: -40 },
+  "device:fridge.kitchen": { dx: -70, dy: 20, dz: 0, rot: -70 },
+  "device:hood.kitchen": { dx: -100, dy: -65, dz: 0, rot: 85 },
+};
+
 function normalizeDebugOffset(raw?: Partial<DebugOffset> | null): DebugOffset {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
   return { dx: num(raw?.dx), dy: num(raw?.dy), dz: num(raw?.dz), rot: num(raw?.rot) };
@@ -95,18 +112,20 @@ function hasDebugOffset(off: DebugOffset): boolean {
 function readCalibration(): CalibrationMap {
   try {
     const raw = window.localStorage.getItem(CALIBRATION_KEY);
-    if (!raw) return {};
+    if (!raw) return { ...DEFAULT_CALIBRATION };
     const data: unknown = JSON.parse(raw);
     if (!data || typeof data !== "object") return {};
     const out: CalibrationMap = {};
     for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
       if (!key || !value || typeof value !== "object") continue;
-      const off = normalizeDebugOffset(value as Partial<DebugOffset>);
-      if (hasDebugOffset(off)) out[key] = off;
+      const raw = value as Partial<DebugOffset>;
+      // 保留显式的 0 值覆盖（用于将某个内置默认校准重置为 0）
+      if (!(["dx", "dy", "dz", "rot"] as const).some((k) => typeof raw[k] === "number" && Number.isFinite(raw[k]))) continue;
+      out[key] = normalizeDebugOffset(raw);
     }
-    return out;
+    return { ...DEFAULT_CALIBRATION, ...out };
   } catch {
-    return {};
+    return { ...DEFAULT_CALIBRATION };
   }
 }
 function saveCalibration(map: CalibrationMap) {
@@ -266,9 +285,6 @@ const DEVICE_LAYOUT: Record<string, LayoutHint> = {
   "ac.master": { kind: "wall", side: "south", along: 0.5 },
   "ac.second": { kind: "wall", side: "east", along: 0.5 },
   "ac.elder": { kind: "wall", side: "north", along: 0.5 },
-  "curtain.living": { kind: "wall", side: "north", along: 0.62 },
-  "curtain.master": { kind: "wall", side: "west", along: 0.58 },
-  "curtain.balcony": { kind: "wall", side: "south", along: 0.5 },
   "lock.entry": { kind: "wall", side: "north", along: 0.5 },
   "hood.kitchen": { kind: "wall", side: "east", along: 0.6 },
   "fridge.kitchen": { kind: "wall", side: "east", along: 0.15 },
@@ -715,7 +731,8 @@ function applySceneLighting(state: SceneLighting) {
 
 const wx = (cm: number) => cm * CM;
 const wz = (cm: number) => -cm * CM;
-const canRender = (d: Device) => d.capabilities.length > 0 && !SENSOR_TYPES.has(d.type);
+// 窗帘设备已下线；若旧后端尚未迁移完成，前端也忽略遗留的窗帘设备，避免出现占位球体
+const canRender = (d: Device) => d.capabilities.length > 0 && !SENSOR_TYPES.has(d.type) && d.type !== "curtain";
 
 function stateSummary(d: Device) {
   const rows: { k: string; v: string }[] = [];
@@ -809,7 +826,8 @@ export function Scene3D(props: Props) {
   const setOffsetFor = useCallback((key: string, next: DebugOffset) => {
     const clean = normalizeDebugOffset(next);
     const map: CalibrationMap = { ...calibrationRef.current };
-    if (hasDebugOffset(clean)) map[key] = clean; else delete map[key];
+    // 零值也要显式保存，才能覆盖内置默认校准
+    map[key] = clean;
     calibrationRef.current = map;
     saveCalibration(map);
     setCalibration(map);
@@ -821,19 +839,21 @@ export function Scene3D(props: Props) {
       setOffsetFor(key, DEBUG_OFFSET_ZERO);
       return;
     }
-    calibrationRef.current = {};
-    saveCalibration({});
-    setCalibration({});
+    // 全部重置：把所有默认校准与已调整对象显式归零，刷新后仍保持为 0
+    const zeroMap: CalibrationMap = {};
+    const keys = new Set([...Object.keys(DEFAULT_CALIBRATION), ...Object.keys(calibrationRef.current)]);
+    for (const k of keys) zeroMap[k] = { dx: 0, dy: 0, dz: 0, rot: 0 };
+    calibrationRef.current = zeroMap;
+    saveCalibration(zeroMap);
+    setCalibration(zeroMap);
     for (const apply of debugRegistryRef.current.values()) apply(DEBUG_OFFSET_ZERO);
   }, [setOffsetFor]);
 
   const roomSig = rooms.map((r) =>
     `${r.id}:${r.name}:${r.polygon.map((p) => p.join(",")).join(";")}:` +
     `${(r.walls ?? []).map((w) => w.join(",")).join(";")}`).join("|");
-  // 位置/朝向变化不写入签名（由 syncTransforms 原地更新，避免每次拖动/旋转都重建整个场景）；
-  // 窗帘的落位依赖最近窗户，仍随坐标变化重建
-  const deviceSig = devices.map((d) => `${d.id}:${d.roomId}:${d.type}` +
-    (d.type === "curtain" ? `:${d.x ?? ""}:${d.y ?? ""}:${d.rotation ?? ""}` : "")).join("|");
+  // 位置/朝向变化不写入签名（由 syncTransforms 原地更新，避免每次拖动/旋转都重建整个场景）
+  const deviceSig = devices.map((d) => `${d.id}:${d.roomId}:${d.type}`).join("|");
   const furnitureSig = furniture.map((f) =>
     `${f.id}:${f.roomId}:${f.typeId}:${f.deviceId ?? ""}`).join("|");
   const typeSig = types.map((t) => `${t.id}:${t.w}:${t.h}`).join("|");
@@ -1309,7 +1329,7 @@ export function Scene3D(props: Props) {
 
     // 设备标记：只渲染可控设备；传感器不进入 3D
     markers.current.clear();
-    const positions = devicePositions(rooms, devices, furniture, types, openings);
+    const positions = devicePositions(rooms, devices, furniture, types);
 
     // 门窗在墙段上的占位区间（米，沿墙参数 t）：壁挂/落地设备贴墙时避开门口与窗洞
     const openingSpans = new Map<string, { kind: string; lo: number; hi: number }[]>();
@@ -1363,7 +1383,7 @@ export function Scene3D(props: Props) {
     ) => {
       // 手动拖拽定位过的设备（已有 x/y）保持用户落点，不再做贴墙/避窗移动，避免刷新后被悄悄挪走
       const hasXY = typeof device.x === "number" && typeof device.y === "number";
-      if (device.type === "curtain" || spec.mount === "center" || hasXY) return anchor;
+      if (spec.mount === "center" || hasXY) return anchor;
       const px = anchor.x / CM;
       const py = -anchor.z / CM;
       const vLo = spec.mount === "wall" ? (spec.y ?? 0.8) - spec.size / 2 : 0;
@@ -1532,14 +1552,6 @@ export function Scene3D(props: Props) {
           if (!mesh.isMesh) return;
           mesh.castShadow = true;
           mesh.receiveShadow = true;
-          if (kind === "curtain") {
-            const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-            for (const item of materials) {
-              const mat = item as THREE.MeshStandardMaterial;
-              // 原模型窗帘布是深蓝色，换成与整体米色风格协调的浅布色
-              if (mat.name === "Couch_Blue") mat.color.set("#c7bcaa");
-            }
-          }
         });
         const box = new THREE.Box3().setFromObject(content);
         const size = box.getSize(new THREE.Vector3());
@@ -1592,96 +1604,6 @@ export function Scene3D(props: Props) {
       }).catch(() => undefined);
     };
 
-    // 窗帘匹配：找到与窗帘标记点最近的同房间窗户，按窗户尺寸/位置挂帘
-    const matchWindowOpening = (room: Room, fx: number, fy: number) => {
-      let best: {
-        len: number; midX: number; midZ: number; nx: number; nz: number; rot: number;
-      } | null = null;
-      let bestD = Infinity;
-      for (const o of openings) {
-        if (o.roomId !== room.id || o.kind !== "window") continue;
-        const mx = (o.x1 + o.x2) / 2;
-        const my = (o.y1 + o.y2) / 2;
-        const dist = Math.hypot(mx - fx, my - fy);
-        if (dist >= bestD) continue;
-        bestD = dist;
-        const midWX = (wx(o.x1) + wx(o.x2)) / 2;
-        const midWZ = (wz(o.y1) + wz(o.y2)) / 2;
-        const [rcx, rcy] = centroid(room.polygon);
-        let nx = wx(rcx) - midWX;
-        let nz = wz(rcy) - midWZ;
-        const nl = Math.hypot(nx, nz) || 1;
-        nx /= nl;
-        nz /= nl;
-        best = {
-          len: Math.hypot(o.x2 - o.x1, o.y2 - o.y1) * CM,
-          midX: midWX, midZ: midWZ, nx, nz,
-          rot: Math.atan2(-(wz(o.y2) - wz(o.y1)), wx(o.x2) - wx(o.x1)),
-        };
-      }
-      return best;
-    };
-    const attachCurtainToWindow = (
-      device: Device,
-      match: NonNullable<ReturnType<typeof matchWindowOpening>>,
-      yaw: number,
-      marker: Marker,
-      onReady?: () => void,
-    ) => {
-      // 宽度略宽于窗洞并向两侧对称延伸；挂点在窗顶上方；帘底距地 5cm
-      const width = Math.min(match.len + 0.12, match.len * 1.35);
-      const rodY = Math.min(WINDOW_TOP + 0.15, WALL_H - 0.1);
-      const height = rodY - 0.05;
-      const holder = new THREE.Group();
-      holder.position.set(
-        match.midX + match.nx * (WALL_T / 2 + 0.075),
-        rodY,
-        match.midZ + match.nz * (WALL_T / 2 + 0.075),
-      );
-      holder.rotation.y = match.rot + yaw;
-      holder.scale.setScalar(device.id === selectedRef.current ? 1.06 : 1);
-      holder.userData.deviceId = device.id;
-      scene.add(holder);
-      marker.model = holder;
-      void loadPropModel("curtain.glb").then((source) => {
-        if (disposed) return;
-        const content = source.clone(true);
-        content.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (!mesh.isMesh) return;
-          mesh.castShadow = true;
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          const cloned = mats.map((m) => m.clone());
-          mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
-          for (const m of cloned) {
-            const mm = m as THREE.MeshStandardMaterial;
-            if (mm.name.toLowerCase().includes("glass") || mm.transparent) {
-              mm.transparent = true;
-              mm.opacity = Math.min(mm.opacity ?? 1, 0.35);
-              mm.depthWrite = false;
-            }
-          }
-        });
-        const bounds = new THREE.Box3().setFromObject(content);
-        const size = bounds.getSize(new THREE.Vector3());
-        const sx = width / (size.x || 1);
-        const sy = height / (size.y || 1);
-        const sz = Math.max(0.5, Math.min(1.4, sx, 0.16 / (size.z || 1)));
-        content.scale.set(sx, sy, sz);
-        bounds.setFromObject(content);
-        const center = bounds.getCenter(new THREE.Vector3());
-        content.position.x -= center.x;
-        content.position.z -= center.z;
-        content.position.y -= bounds.max.y; // 顶部对齐挂杆，自然垂到帘底
-        holder.add(content);
-        marker.pole.visible = false;
-        marker.ball.visible = false;
-        marker.hit.position.set(holder.position.x, rodY - height / 2, holder.position.z);
-        marker.hit.scale.setScalar(Math.min(0.4, Math.max(0.2, width * 0.4)));
-        onReady?.();
-      }).catch(() => undefined);
-    };
-
     // 设备校准注册：把模型、标记、点光源与光晕/光束作为一个整体平移/旋转
     const registerDeviceDebug = (id: string, marker: Marker, alreadyShifted: boolean) => {
       const key = `device:${id}`;
@@ -1729,8 +1651,7 @@ export function Scene3D(props: Props) {
       const z = anchor.z;
       const active = d.id === selectedDevice;
       const offline = d.state?.online === false;
-      const on = d.state?.power === true
-        || (d.type === "curtain" && Number(d.state?.position ?? 0) > 0);
+      const on = d.state?.power === true;
       const color = offline
         ? cssColor("--offline", 0x999999)
         : on ? accent : cssColor("--scene-device-off", 0xdcdcdc);
@@ -1776,18 +1697,7 @@ export function Scene3D(props: Props) {
       markers.current.set(d.id, marker);
       const deviceMarker = markers.current.get(d.id)!;
       const onModelReady = () => registerDeviceDebug(d.id, deviceMarker, true);
-      if (d.type === "curtain") {
-        const [fx, fy] = positions.get(d.id) ?? centroid(room.polygon);
-        const match = matchWindowOpening(room, fx, fy);
-        if (match) {
-          attachCurtainToWindow(d, match, (Number(d.rotation ?? 0) * Math.PI) / 180,
-            deviceMarker, onModelReady);
-        } else {
-          attachModel(d, kind, spec, anchor, deviceMarker, onModelReady);
-        }
-      } else {
-        attachModel(d, kind, spec, anchor, deviceMarker, onModelReady);
-      }
+      attachModel(d, kind, spec, anchor, deviceMarker, onModelReady);
       if (d.type === "light") {
         const marker = markers.current.get(d.id)!;
         const point = new THREE.PointLight(0xffe4c0, 0, 5.5, 2);
@@ -1855,7 +1765,7 @@ export function Scene3D(props: Props) {
       const ts = cur.types;
       const rs = cur.rooms;
       const typeMapT = new Map(ts.map((t) => [t.id, t]));
-      const posMap = devicePositions(rs, ds, fs, ts, cur.openings);
+      const posMap = devicePositions(rs, ds, fs, ts);
       const dbgOff = (key: string) => normalizeDebugOffset(calibrationRef.current[key]);
       // 1) 家具：更新基准位置/朝向，并带动未自定义坐标的绑定设备
       for (const f of fs) {
@@ -1881,9 +1791,8 @@ export function Scene3D(props: Props) {
           if (bound && !hasOwnPos) shiftMarkerBase(bound.id, dx, dz);
         }
       }
-      // 2) 设备：更新锚点/朝向/安装高度（窗帘与换房仍由重建处理）
+      // 2) 设备：更新锚点/朝向/安装高度
       for (const dev of ds) {
-        if (dev.type === "curtain") continue;
         const marker = markers.current.get(dev.id);
         if (!marker || !marker.debugParts) continue;
         const room = rs.find((r) => r.id === dev.roomId);
@@ -2330,8 +2239,7 @@ export function Scene3D(props: Props) {
       const marker = markers.current.get(d.id);
       if (!marker) continue;
       const offline = d.state?.online === false;
-      const on = d.state?.power === true
-        || (d.type === "curtain" && Number(d.state?.position ?? 0) > 0);
+      const on = d.state?.power === true;
       const material = marker.ball.material as THREE.MeshStandardMaterial;
       material.color.set(offline ? offlineColor : on ? accent : offColor);
       material.emissive.set(on && !offline ? accent : 0x000000);
@@ -2402,7 +2310,9 @@ export function Scene3D(props: Props) {
     setOffsetFor(debugKey, { ...cur, [field]: value });
   };
   const handleCopyCalibration = async () => {
-    const text = JSON.stringify(calibrationRef.current, null, 2);
+    const effective = Object.fromEntries(
+      Object.entries(calibrationRef.current).filter(([, off]) => hasDebugOffset(off)));
+    const text = JSON.stringify(effective, null, 2);
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);

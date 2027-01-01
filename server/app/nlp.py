@@ -14,7 +14,7 @@ TYPE_KEYWORDS: list[tuple[str, str]] = [
     ("扫地机", "robot"), ("热水器", "waterheater"), ("吸顶灯", "light"),
     ("床头灯", "light"), ("镜前灯", "light"), ("露台灯", "light"), ("夜灯", "light"),
     ("吊灯", "light"), ("灯光", "light"), ("照明", "light"), ("灯", "light"),
-    ("空调", "ac"), ("窗帘", "curtain"), ("电视", "tv"), ("门锁", "lock"),
+    ("空调", "ac"), ("电视", "tv"), ("门锁", "lock"),
     ("锁", "lock"), ("净化器", "purifier"), ("音箱", "speaker"), ("音响", "speaker"),
     ("油烟机", "hood"), ("洗碗机", "dishwasher"), ("电饭煲", "ricecooker"),
     ("冰箱", "fridge"), ("洗衣机", "washer"), ("插座", "socket"), ("机器人", "robot"),
@@ -74,16 +74,6 @@ def _extract_actions(text: str, device_type: str, caps: list[str]) -> list[dict]
             return [{"capability": "lockState", "value": "unlocked"}]
         if any(w in text for w in ("上锁", "锁门", "锁上", "关闭", "关锁")):
             return [{"capability": "lockState", "value": "locked"}]
-        return []
-
-    if device_type == "curtain" and has("position"):
-        m = re.search(r"(?:开到|调到|设为|拉到)\s*(\d{1,3})\s*%?", text)
-        if m:
-            return [{"capability": "position", "value": max(0, min(100, int(m.group(1))))}]
-        if any(w in text for w in ("拉开", "打开", "开启", "开")):
-            return [{"capability": "position", "value": 100}]
-        if any(w in text for w in ("拉上", "关闭", "合上", "关上", "关")):
-            return [{"capability": "position", "value": 0}]
         return []
 
     # 温度类：空调 / 热水器 / 冰箱
@@ -260,7 +250,7 @@ def parse_command(repo, text: str) -> dict:
                              "capability": cap, "value": value})
     if not commands:
         return {"ok": False,
-                "reply": "没有理解具体要做什么，可以说“打开客厅灯”“把客厅空调调到 26 度”“拉开客厅窗帘”。",
+                "reply": "没有理解具体要做什么，可以说“打开客厅灯”“把客厅空调调到 26 度”“打开主卧床头灯”。",
                 "intent": {"roomId": room_id, "deviceType": device_type},
                 "commands": [], "needsConfirm": False}
 

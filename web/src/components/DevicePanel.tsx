@@ -69,7 +69,6 @@ function summary(d: Device): string {
   if (s.online === false) return "离线";
   if (d.type === "light") return s.power ? `开 · ${s.brightness}%` : "关闭";
   if (d.type === "ac") return s.power ? `${s.targetTemp}℃ · ${CN[s.mode] ?? s.mode}` : "关闭";
-  if (d.type === "curtain") return `开合 ${s.position}%`;
   if (d.type === "lock") return s.lockState === "unlocked" ? "已解锁" : "已上锁";
   if (d.type === "thsensor") return `${s.temperature}℃ / ${s.humidity}%`;
   if (d.type === "presence") return s.presence ? "有人" : "无人";

@@ -162,9 +162,6 @@ class HomeScene(SceneStrategy):
             else:
                 plans.append(self._cmd(dev, "mode", "cool" if ctx.season == "summer" else "heat"))
                 plans.append(self._cmd(dev, "targetTemp", decision.target))
-        for dev in self._devices("curtain"):
-            if dev["roomId"] in ("R2", "R10"):
-                plans.append(self._cmd(dev, "position", 100))
         for dev in self._devices("ricecooker"):
             plans.append(self._cmd(dev, "power", True))
             plans.append(self._cmd(dev, "mode", "cook"))
@@ -185,8 +182,6 @@ class AwayScene(SceneStrategy):
             plans.append(self._cmd(dev, "power", False))
         for dev in self._devices("hood") + self._devices("ricecooker") + self._devices("tv") + self._devices("purifier"):
             plans.append(self._cmd(dev, "power", False))
-        for dev in self._devices("curtain"):
-            plans.append(self._cmd(dev, "position", 50))
         for dev in self._devices("lock"):
             plans.append(self._cmd(dev, "lockState", "locked"))
         for dev in self._devices("waterheater"):
@@ -206,8 +201,6 @@ class SleepScene(SceneStrategy):
         plans = []
         for dev in self._devices("light"):
             plans.append(self._cmd(dev, "power", False))
-        for dev in self._devices("curtain"):
-            plans.append(self._cmd(dev, "position", 0))
         # 睡眠只开启主卧空调（一层 R5 / 二层 R11），不启动客厅与次卧。
         for dev in self._devices("ac"):
             if dev["roomId"] not in ("R5", "R11"):

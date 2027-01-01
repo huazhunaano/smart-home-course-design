@@ -176,6 +176,21 @@ def test_device_auto_place_clears_custom_position(client):
     assert client.delete(f"/api/devices/{did}").status_code == 200
 
 
+def test_legacy_curtain_devices_removed_on_startup(tmp_path):
+    """旧库中遗留的窗帘设备（类型已下线）会在仓库初始化迁移时连同状态/历史一并清理。"""
+    from app.repository import Repository
+    db = tmp_path / "legacy_curtain.db"
+    repo = Repository(str(db))
+    with repo.transaction() as c:
+        c.execute("INSERT INTO devices(id,room_id,name,type,capabilities,driver) VALUES (?,?,?,?,?,?)",
+                  ("curtain.x", "R2", "旧窗帘", "curtain", '["position"]', "sim"))
+        c.execute("INSERT INTO device_states VALUES (?,?,?,?)",
+                  ("curtain.x", '{"position":0}', 1, "2026-01-01T00:00:00"))
+    reopened = Repository(str(db))
+    assert reopened.get_device("curtain.x") is None
+    assert all(d.get("type") != "curtain" for d in reopened.list_devices())
+
+
 def test_password_policy():
     assert auth.validate_password("short") is not None
     assert auth.validate_password("12345678") is not None

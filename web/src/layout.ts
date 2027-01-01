@@ -1,4 +1,4 @@
-import type { Device, Furniture, FurnitureType, Opening, Room } from "./types";
+import type { Device, Furniture, FurnitureType, Room } from "./types";
 
 /** 家具库拖拽到平面图时使用的自定义 MIME 类型 */
 export const FURNITURE_DRAG_TYPE = "application/x-smarthome-furniture";
@@ -112,21 +112,11 @@ function nearestInside(poly: number[][], x: number, y: number): [number, number]
 }
 
 const ICON_CLEAR = 44; // 设备图标最小间距（cm），图标直径约 36
-const DOOR_CLEAR = 55; // 与门图元（含开门弧线）保持的距离（cm）
-const WINDOW_CLEAR = 30; // 与窗图元保持的距离（cm）
 
-function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len2 = dx * dx + dy * dy;
-  if (!len2) return Math.hypot(px - x1, py - y1);
-  const t = Math.min(Math.max(((px - x1) * dx + (py - y1) * dy) / len2, 0), 1);
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-}
 
 /**
  * 计算每台设备在平面图上的坐标（cm）。
- * 绑定家具的设备取家具中心；窗帘落在窗户中点；其余按房间内序号做网格排布并裁剪到房间内部。
+ * 绑定家具的设备取家具中心；其余按房间内序号做网格排布并裁剪到房间内部。
  * 网格落点若与其他图标重叠或压住门/窗图元，按螺旋顺序搜索替代位，避免图标重叠与遮挡门洞。
  */
 export function devicePositions(
@@ -134,7 +124,6 @@ export function devicePositions(
   devices: Device[],
   furniture: Furniture[],
   types: FurnitureType[],
-  openings?: Opening[],
 ): Map<string, [number, number]> {
   const typeMap = new Map(types.map((t) => [t.id, t]));
   const map = new Map<string, [number, number]>();
@@ -150,40 +139,11 @@ export function devicePositions(
     for (const p of placedByRoom.get(room.id) ?? []) {
       if (Math.hypot(p[0] - x, p[1] - y) < ICON_CLEAR) return true;
     }
-    if (openings) {
-      for (const o of openings) {
-        const dist = distToSegment(x, y, o.x1, o.y1, o.x2, o.y2);
-        if (o.kind === "door" && dist < DOOR_CLEAR) return true;
-        if (o.kind === "window" && dist < WINDOW_CLEAR) return true;
-      }
-    }
     return false;
   };
   for (const d of devices) {
     if (typeof d.x === "number" && typeof d.y === "number") {
       map.set(d.id, [d.x, d.y]);
-      continue;
-    }
-    // 窗帘：默认吸附到本房间窗户中点（2D 标记与 3D 挂帘位置一致）
-    if (d.type === "curtain") {
-      const wins = (openings ?? []).filter((o) => o.roomId === d.roomId && o.kind === "window");
-      const room = rooms.find((r) => r.id === d.roomId);
-      if (room && wins.length) {
-        const [rcx, rcy] = centroid(room.polygon);
-        let best: [number, number] = [rcx, rcy];
-        let bestD = Infinity;
-        for (const o of wins) {
-          const mx = (o.x1 + o.x2) / 2;
-          const my = (o.y1 + o.y2) / 2;
-          const dist = Math.hypot(mx - rcx, my - rcy);
-          if (dist < bestD) {
-            bestD = dist;
-            best = [mx, my];
-          }
-        }
-        map.set(d.id, best);
-        pushPlaced(d.roomId, best);
-      }
       continue;
     }
     const bound = furniture.find((f) => f.deviceId === d.id);

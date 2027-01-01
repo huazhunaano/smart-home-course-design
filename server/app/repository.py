@@ -205,6 +205,19 @@ class Repository:
             self._conn.execute("ALTER TABLE devices ADD COLUMN pos_y REAL")
         if "pos_rot" not in device_columns:
             self._conn.execute("ALTER TABLE devices ADD COLUMN pos_rot REAL NOT NULL DEFAULT 0")
+        # 窗帘设备已下线：清理旧库中遗留的窗帘设备及其状态/历史，并解除家具绑定
+        curtain_ids = [r["id"] for r in self._conn.execute(
+            "SELECT id FROM devices WHERE type = 'curtain'").fetchall()]
+        if curtain_ids:
+            marks = ",".join("?" for _ in curtain_ids)
+            self._conn.execute(
+                f"UPDATE furniture SET device_id = NULL WHERE device_id IN ({marks})", curtain_ids)
+            self._conn.execute(
+                f"DELETE FROM device_states WHERE device_id IN ({marks})", curtain_ids)
+            self._conn.execute(
+                f"DELETE FROM state_logs WHERE device_id IN ({marks})", curtain_ids)
+            self._conn.execute(
+                f"DELETE FROM devices WHERE id IN ({marks})", curtain_ids)
         self._conn.commit()
 
     def _seed_floors(self) -> None:

@@ -198,7 +198,7 @@ export function FloorPlan(props: Props) {
   const parentRoom = rooms.find((r) => r.id === (drawParent || props.parentRoomId)) ?? null;
 
   const positions = useMemo(
-    () => devicePositions(rooms, devices, furniture, types, props.openings ?? []),
+    () => devicePositions(rooms, devices, furniture, types),
     [rooms, devices, furniture, types, props.openings]
   );
   const allWalls = useMemo(() => rooms.flatMap((r) => wallsOf(r)), [rooms]);
@@ -655,22 +655,7 @@ export function FloorPlan(props: Props) {
                   <circle cx={x} cy={y} r={26} fill="none" stroke="var(--accent)"
                     strokeWidth="2" strokeDasharray="4 3" />
                 )}
-                {d.type === "curtain" ? (
-                  <g>
-                    <rect x={x - 34} y={y - 14} width={68} height={28} rx={9}
-                      fill={offline ? "var(--device-offline-bg)" : on ? "var(--accent-soft)" : "var(--card)"}
-                      stroke={offline ? "var(--offline)" : active ? "var(--accent-strong)" : on ? "var(--accent)" : "var(--line-strong)"}
-                      strokeWidth={active ? 3.4 : 1.6}
-                      strokeDasharray={offline ? "3 3" : undefined}
-                    />
-                    <path
-                      d={`M ${x - 24} ${y - 7} q 6 7 0 14 q 6 -7 0 -14 M ${x - 8} ${y - 7} q 6 7 0 14 q 6 -7 0 -14 M ${x + 8} ${y - 7} q 6 7 0 14 q 6 -7 0 -14 M ${x + 24} ${y - 7} q 6 7 0 14 q 6 -7 0 -14`}
-                      fill="none" stroke={on ? "var(--accent)" : "var(--sub)"}
-                      strokeWidth={1.8} strokeLinecap="round"
-                    />
-                  </g>
-                ) : (
-                  <>
+                <>
                     <circle
                       cx={x}
                       cy={y}
@@ -684,8 +669,7 @@ export function FloorPlan(props: Props) {
                        className={offline ? "glyph offline" : on ? "glyph on" : "glyph"}>
                       <DeviceIcon type={d.type} icon={d.icon} size={22} />
                     </g>
-                  </>
-                )}
+                </>
                 {offline && (
                   <text x={x} y={y + 32} textAnchor="middle" className="offline-tag">离线</text>
                 )}

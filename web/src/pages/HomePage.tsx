@@ -15,9 +15,9 @@ type Props = {
 };
 
 const SCENE_DESC: Record<string, string> = {
-  home: "开灯 · 空调 · 窗帘",
+  home: "开灯 · 空调 · 电器",
   away: "关灯 · 断电 · 清扫",
-  sleep: "关灯 · 窗帘 · 静音",
+  sleep: "关灯 · 空调 · 静音",
   night: "夜灯 · 镜前灯",
 };
 

@@ -27,7 +27,6 @@
 | dishwasher.glb | Dishwasher | Poly by Google | CC-BY 3.0 | https://poly.pizza/m/4HlUpiwqtvs |
 | socket.glb | Wall Socket | J-Toastie | CC-BY 3.0 | https://poly.pizza/m/sw4oGFLDfC |
 | lock.glb | Security Keypad | Bruno Oliveira | CC-BY 3.0 | https://poly.pizza/m/bMX7za_ikof |
-| curtain.glb | Curtains Double | Quaternius | CC0 1.0 | https://poly.pizza/m/kkeII96j9N |
 | ricecooker.glb | Rice Cooker | MilkAndBanana | CC0 1.0 | https://poly.pizza/m/b1UsSWf1sy |
 | waterheater.glb | Water Tank | Quaternius | CC0 1.0 | https://poly.pizza/m/XVB8vUbnZb |
 

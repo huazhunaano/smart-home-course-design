@@ -5,7 +5,7 @@ def test_health(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["devices"] == 65 and body["rooms"] == 16
+    assert body["devices"] == 59 and body["rooms"] == 16
 
 
 def test_rooms_and_devices(client):
@@ -482,7 +482,7 @@ def test_csv_export_import(client):
 
     devices = client.get("/api/export/devices.csv").text
     imported_devices = client.post("/api/import/csv", json={"kind": "devices", "content": devices})
-    assert imported_devices.status_code == 200 and imported_devices.json()["devices"] == 65
+    assert imported_devices.status_code == 200 and imported_devices.json()["devices"] == 59
 
     broken = client.post("/api/import/csv",
                          json={"kind": "furniture", "content": "id,roomId\nf1,R2\n"})
@@ -842,7 +842,7 @@ def test_demo_switch_blank_and_full(client):
     full = client.post("/api/demo/switch", json={"mode": "full"})
     assert full.status_code == 200
     body = full.json()
-    assert body["rooms"] == 16 and body["devices"] == 65
+    assert body["rooms"] == 16 and body["devices"] == 59
     assert body["furniture"] == 20 and body["openings"] >= 32
     floors = {f["id"]: f for f in client.get("/api/floors").json()}
     assert floors["F1"]["roomCount"] == 9 and floors["F2"]["roomCount"] == 7

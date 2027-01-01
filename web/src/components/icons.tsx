@@ -28,12 +28,6 @@ export function DeviceIcon({ type, icon, size = 18 }: Props) {
           <path d="M7 16c1.2 1 2.4 1 3.6 0M13 18c1.2 1 2.4 1 3.6 0M7 19c1.2 1 2.4 1 3.6 0" />
         </svg>
       );
-    case "curtain":
-      return (
-        <svg {...common}>
-          <path d="M3 4h18M6 4v16M18 4v16M6 7c3 1 3 5 0 6M18 7c-3 1-3 5 0 6" />
-        </svg>
-      );
     case "lock":
       return (
         <svg {...common}>
