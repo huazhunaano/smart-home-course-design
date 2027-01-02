@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """F2 类型元数据、可靠性与运维接口测试。"""
 import sqlite3
+from pathlib import Path
 
 from app import auth
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_furniture_type_icon_roundtrip(client):
@@ -199,3 +202,79 @@ def test_password_policy():
     assert auth.validate_password("oundroot") is not None
     assert auth.validate_password("root", username="root") is not None
     assert auth.validate_password("Smart2026") is None
+
+
+def test_sql_schema_and_seed_match_runtime_model(tmp_path):
+    """sql/schema.sql 与 sql/seed.sql 能独立建库，且与运行时种子数据口径一致。"""
+    from app.repository import Repository
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript((ROOT / "sql" / "schema.sql").read_text(encoding="utf-8"))
+        conn.executescript((ROOT / "sql" / "seed.sql").read_text(encoding="utf-8"))
+        counts = {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("floors", "rooms", "openings", "devices", "device_states",
+                          "state_logs", "env_samples", "scenes", "furniture_types", "furniture")
+        }
+        sql_tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    finally:
+        conn.close()
+
+    assert counts == {
+        "floors": 2, "rooms": 16, "openings": 32, "devices": 59, "device_states": 59,
+        "state_logs": 59, "env_samples": 5, "scenes": 4, "furniture_types": 8,
+        "furniture": 20,
+    }
+    runtime = Repository(str(tmp_path / "sql_consistency.db"))
+    with runtime.transaction() as c:
+        runtime_tables = {r["name"] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        runtime_counts = {
+            table: c.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
+            for table in ("floors", "rooms", "openings", "devices", "device_states",
+                          "scenes", "furniture_types", "furniture")
+        }
+    assert runtime_tables == sql_tables
+    for table in ("floors", "rooms", "openings", "devices", "device_states",
+                  "scenes", "furniture_types", "furniture"):
+        assert runtime_counts[table] == counts[table]
+
+
+def test_sql_schema_and_seed_match_runtime_model(tmp_path):
+    """sql/schema.sql 与 sql/seed.sql 能独立建库，且与运行时种子数据口径一致。"""
+    from app.repository import Repository
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript((ROOT / "sql" / "schema.sql").read_text(encoding="utf-8"))
+        conn.executescript((ROOT / "sql" / "seed.sql").read_text(encoding="utf-8"))
+        counts = {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("floors", "rooms", "openings", "devices", "device_states",
+                          "state_logs", "env_samples", "scenes", "furniture_types", "furniture")
+        }
+        sql_tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    finally:
+        conn.close()
+
+    assert counts == {
+        "floors": 2, "rooms": 16, "openings": 32, "devices": 59, "device_states": 59,
+        "state_logs": 59, "env_samples": 5, "scenes": 4, "furniture_types": 8,
+        "furniture": 20,
+    }
+    runtime = Repository(str(tmp_path / "sql_consistency.db"))
+    with runtime.transaction() as c:
+        runtime_tables = {r["name"] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        runtime_counts = {
+            table: c.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
+            for table in ("floors", "rooms", "openings", "devices", "device_states",
+                          "scenes", "furniture_types", "furniture")
+        }
+    assert runtime_tables == sql_tables
+    for table in ("floors", "rooms", "openings", "devices", "device_states",
+                  "scenes", "furniture_types", "furniture"):
+        assert runtime_counts[table] == counts[table]

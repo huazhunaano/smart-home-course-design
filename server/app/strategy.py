@@ -36,18 +36,19 @@ class ClimatePolicy:
             target = c["summerHotTarget"] if outdoor >= c["summerHotOutdoor"] else c["summerEcoTarget"]
             if humidity >= c["humidThreshold"]:
                 target = c["summerHumidTarget"]
-                reason = (f"夏季室外 {outdoor:.0f}℃、湿度 {humidity:.0f}%，"
-                          f"下调到 {target}℃ 兼顾除湿体感")
+                reason = (f"当前室温 {indoor:.1f}℃、湿度 {humidity:.0f}%（室外 {outdoor:.0f}℃），"
+                          f"按夏季温控策略下调到 {target}℃ 兼顾除湿体感")
             else:
-                reason = (f"夏季室外 {outdoor:.0f}℃、室内 {indoor:.0f}℃，"
-                          f"按 {c['summerHotTarget']}–{c['summerEcoTarget']}℃ 节能区间取值")
+                reason = (f"当前室温 {indoor:.1f}℃、湿度 {humidity:.0f}%（室外 {outdoor:.0f}℃），"
+                          f"按 {c['summerHotTarget']}–{c['summerEcoTarget']}℃ 节能区间取值 {target}℃")
         elif season == "winter":
             target = c["winterColdTarget"] if outdoor <= c["winterColdOutdoor"] else c["winterEcoTarget"]
-            reason = (f"冬季室外 {outdoor:.0f}℃，"
-                      f"按 {c['winterColdTarget']}–{c['winterEcoTarget']}℃ 采暖区间取值")
+            reason = (f"当前室温 {indoor:.1f}℃、湿度 {humidity:.0f}%（室外 {outdoor:.0f}℃），"
+                      f"按 {c['winterColdTarget']}–{c['winterEcoTarget']}℃ 采暖区间取值 {target}℃")
         else:
             target = c["mildTarget"]
-            reason = f"过渡季室内 {indoor:.0f}℃，取 {target}℃ 中性舒适值并优先自然通风"
+            reason = (f"过渡季室温 {indoor:.1f}℃、湿度 {humidity:.0f}%（室外 {outdoor:.0f}℃），"
+                      f"取 {target}℃ 中性舒适值并优先自然通风")
         return TempDecision(target=target, reason=reason,
                             hysteresis=float(c.get("hysteresis", 1.0)))
 
