@@ -424,6 +424,12 @@ export default function App() {
     try {
       const updated = await api.simulateSensor(deviceId, patch);
       setDevices((prev) => prev.map((d) => (d.id === deviceId ? updated : d)));
+      if (updated.type === "thsensor" && selectedRoom === updated.roomId) {
+        api.env(updated.roomId)
+          .then((value) => setEnv(value))
+          .catch(() => undefined);
+        void loadEnv(updated.roomId);
+      }
       notify(`${before?.name ?? deviceId} 模拟值已更新`);
     } catch (e: any) {
       notify(String(e?.message || e), true);

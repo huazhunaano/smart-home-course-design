@@ -110,6 +110,8 @@ async def lifespan(_: FastAPI):
             while True:
                 try:
                     cfg = load_config(repo)
+                    # 先把在线温湿度传感器的当前读数补记为采样，再执行自动化判定。
+                    climate_loop.sample_sensors()
                     await climate_loop.tick()
                     seconds = int((cfg.get("climate") or {}).get("sampleSeconds", 30))
                     await asyncio.sleep(max(5, seconds))
@@ -150,7 +152,7 @@ class NlIn(BaseModel):
 
 class EnvIn(BaseModel):
     roomId: str = "R2"
-    temperature: float = Field(ge=-10, le=45)
+    temperature: float = Field(ge=-20, le=60)
     humidity: float = Field(ge=0, le=100)
 
 
@@ -961,6 +963,8 @@ async def sensor_simulate(request: Request, device_id: str, payload: dict = Body
                 raise DomainError("INVALID_SENSOR", "湿度需在 0–100", 400)
             if key == "temperature" and not (-20 <= value <= 60):
                 raise DomainError("INVALID_SENSOR", "温度需在 -20–60", 400)
+            if key == "lux" and not (0 <= value <= 100000):
+                raise DomainError("INVALID_SENSOR", "光照需在 0–100000 lx", 400)
             patch[key] = float(value) if key == "temperature" else round(float(value), 1)
     if not patch:
         raise DomainError("INVALID_SENSOR", "至少提供一个传感器字段", 400)
@@ -970,6 +974,12 @@ async def sensor_simulate(request: Request, device_id: str, payload: dict = Body
     state = {**driver.set_state_values(patch), "online": True}
     persisted = repo.save_state(device_id, state, device["version"], "simulator:sensor")
     version, updated_at = persisted
+    if (device["type"] == "thsensor"
+            and isinstance(state.get("temperature"), (int, float))
+            and isinstance(state.get("humidity"), (int, float))):
+        # 模拟的温湿度同步写入环境采样，供环境趋势与 E1 自动策略即时使用。
+        repo.add_env(device["roomId"], round(float(state["temperature"]), 1),
+                     round(float(state["humidity"]), 1))
     await broadcast({"type": "device.state", "data": {
         "deviceId": device_id, "state": state, "version": version,
         "updatedAt": updated_at, "ts": time.time()}})

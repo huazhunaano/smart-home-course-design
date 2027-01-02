@@ -1157,7 +1157,10 @@ class Repository:
         return row["source"] if row else None
 
     def manual_override_devices(self, window_seconds: int) -> set[str]:
-        """返回窗口期内最近一次来源为手动操作的设备集合（自动策略暂时让位）。"""
+        """返回窗口期内最近一次来源为用户操作的设备集合（自动策略暂时让位）。
+
+        用户操作包括手动控制（manual）、自然语言指令（nl）与场景触发（scene:*）。
+        """
         if window_seconds <= 0:
             return set()
         cutoff = (datetime.now(timezone.utc).astimezone()
@@ -1166,7 +1169,8 @@ class Repository:
             rows = self._conn.execute(
                 "SELECT s.device_id FROM state_logs s JOIN ("
                 "  SELECT device_id, MAX(id) AS mid FROM state_logs GROUP BY device_id"
-                ") m ON s.id = m.mid WHERE s.source = 'manual' AND s.ts >= ?",
+                ") m ON s.id = m.mid WHERE (s.source = 'manual' OR s.source = 'nl'"
+                " OR s.source LIKE 'scene:%') AND s.ts >= ?",
                 (cutoff,)).fetchall()
         return {r["device_id"] for r in rows}
 

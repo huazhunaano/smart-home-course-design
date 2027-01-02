@@ -1,0 +1,29 @@
+services:
+  smarthome:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: smart-home-course-design:latest
+    container_name: smarthome
+    ports:
+      - "8000:8000"
+    environment:
+      SMART_HOME_DB: /data/smart_home.db
+      SMART_HOME_AUTH: "on"
+      SMART_HOME_SAMPLER: "on"
+      SMART_HOME_CORS: http://localhost:8000,http://127.0.0.1:8000
+      SMART_HOME_WEATHER_CITY: 上海
+      SMART_HOME_WEATHER_LAT: "31.2304"
+      SMART_HOME_WEATHER_LON: "121.4737"
+    volumes:
+      - smarthome-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  smarthome-data:

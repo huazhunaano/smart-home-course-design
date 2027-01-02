@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 from . import weather
 from .config import DEFAULT_CONFIG, load_config
@@ -45,6 +45,25 @@ def decide(current: float, target: float, hysteresis: float, state: dict) -> Act
     return ActionDecision(action, reason, commands)
 
 
+def parse_ts(value: object) -> datetime | None:
+    """解析 ISO 时间戳；无时区时按本机时区处理，解析失败返回 None。"""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.astimezone()
+    return parsed
+
+
+def env_stale_seconds(climate_cfg: dict | None) -> int:
+    """环境采样超过该秒数视为过期（默认采样周期 30s 时为 300s）。"""
+    sample = int((climate_cfg or {}).get("sampleSeconds", 30))
+    return max(sample * 10, 300)
+
+
 class ClimateLoop:
     def __init__(self, repo, control, weather_provider=None):
         self.repo = repo
@@ -57,10 +76,65 @@ class ClimateLoop:
         try:
             info = self.weather_provider(settings=settings)
             if isinstance(info, dict) and info.get("available") and info.get("temperature") is not None:
-                return info
+                temp = float(info["temperature"])
+                if -60.0 <= temp <= 60.0:
+                    return info
         except Exception:
             pass
         return {"available": False}
+
+    @staticmethod
+    def _age_seconds(value: object, now: datetime) -> float | None:
+        parsed = parse_ts(value)
+        if parsed is None:
+            return None
+        reference = now if now.tzinfo else now.astimezone()
+        return (reference - parsed).total_seconds()
+
+    def sample_sensors(self, now: datetime | None = None) -> int:
+        """把在线温湿度传感器的当前值补记为环境采样。
+
+        采样值变化，或最近一条采样距上次心跳（默认 2 分钟）已过时才会写入，
+        避免采样表无意义膨胀，同时保证自动策略读取到的是新鲜读数。
+        返回新增采样条数。
+        """
+        cfg = load_config(self.repo)
+        climate_cfg = cfg.get("climate") or {}
+        heartbeat = max(int(climate_cfg.get("sampleSeconds", 30)) * 4, 120)
+        reference = now or datetime.now(timezone.utc).astimezone()
+        by_room: dict[str, list[dict]] = {}
+        for device in self.repo.list_devices():
+            if device["type"] == "thsensor":
+                by_room.setdefault(device["roomId"], []).append(device)
+        added = 0
+        for room_id, sensors in by_room.items():
+            values = []
+            for sensor in sensors:
+                state = sensor["state"]
+                if state.get("online", True) is False:
+                    continue
+                temp, hum = state.get("temperature"), state.get("humidity")
+                if not isinstance(temp, (int, float)) or isinstance(temp, bool):
+                    continue
+                if not isinstance(hum, (int, float)) or isinstance(hum, bool):
+                    continue
+                if not (-20 <= float(temp) <= 60) or not (0 <= float(hum) <= 100):
+                    continue
+                values.append((float(temp), float(hum)))
+            if not values:
+                continue
+            temp = round(sum(v[0] for v in values) / len(values), 1)
+            hum = round(sum(v[1] for v in values) / len(values), 1)
+            latest = self.repo.latest_env(room_id)
+            if latest is not None:
+                age = self._age_seconds(latest.get("ts"), reference)
+                changed = (abs(float(latest["temperature"]) - temp) >= 0.1
+                           or abs(float(latest["humidity"]) - hum) >= 0.5)
+                if not changed and (age is not None and age < heartbeat):
+                    continue
+            self.repo.add_env(room_id, temp, hum)
+            added += 1
+        return added
 
     async def tick(self, season: str | None = None,
                    now: datetime | None = None) -> list[dict]:
@@ -73,6 +147,8 @@ class ClimateLoop:
         outdoor = float(outdoor_info["temperature"]) if outdoor_info.get("available") else None
         manual = self.repo.manual_override_devices(
             int(auto_cfg.get("manualOverrideSeconds", 1800)))
+        stale_limit = env_stale_seconds(climate_cfg)
+        reference = now or datetime.now(timezone.utc).astimezone()
         devices = self.repo.list_devices()
         by_room: dict[str, list[dict]] = {}
         for device in devices:
@@ -97,18 +173,30 @@ class ClimateLoop:
             return d["state"].get("power") is True
 
         for room_id, room_devices in by_room.items():
-            env = self.repo.latest_env(room_id)
+            # 房间环境以最新采样为准：温湿度传感器全部离线或采样过期时视为无有效环境数据。
+            sensors = [d for d in room_devices if d["type"] == "thsensor"]
+            env = None
+            if not sensors or any(d["state"].get("online", True) for d in sensors):
+                candidate = self.repo.latest_env(room_id)
+                if candidate is not None:
+                    age = self._age_seconds(candidate.get("ts"), reference)
+                    if age is not None and age <= stale_limit:
+                        env = candidate
             presence_devs = [d for d in room_devices if d["type"] == "presence"]
+            online_presence = [d for d in presence_devs if d["state"].get("online", True)]
+            presence_known = bool(online_presence) if presence_devs else True
             occupied = True
             idle_seconds = 0
             if presence_devs:
-                occupied = any(bool(d["state"].get("presence")) for d in presence_devs)
-                idle_seconds = max(int(d["state"].get("idleSec") or 0) for d in presence_devs)
+                occupied = any(bool(d["state"].get("presence")) for d in online_presence)
+                idle_seconds = max((int(d["state"].get("idleSec") or 0)
+                                    for d in online_presence), default=0)
             acted: set[str] = set()
 
             # 规则 1（优先级最高）：长时间无人自动关闭，并阻止其他规则在空房间启动设备。
-            if (auto_enabled and auto_cfg.get("autoOffUnoccupied") and presence_devs
-                    and not occupied and idle_seconds >= int(auto_cfg["unoccupiedIdleSec"])):
+            if (auto_enabled and auto_cfg.get("autoOffUnoccupied") and presence_known
+                    and presence_devs and not occupied
+                    and idle_seconds >= int(auto_cfg["unoccupiedIdleSec"])):
                 for d in room_devices:
                     if d["type"] not in ("light", "ac", "purifier", "tv", "hood"):
                         continue
@@ -148,12 +236,19 @@ class ClimateLoop:
                             record(ac, room_id, "humidity", "stop",
                                    f"湿度 {humidity:.0f}% 已低于 {threshold - hyst:.0f}%，停止除湿「{ac['name']}」")
                             acted.add(ac["id"])
+                else:
+                    # 滞回带内：自动开启的除湿空调保持 dry，避免被温控规则改回制冷/制热。
+                    for ac in acs:
+                        if (ac["state"].get("power") is True and ac["state"].get("mode") == "dry"
+                                and self.repo.last_state_source(ac["id"]) == "auto:humidity"):
+                            acted.add(ac["id"])
 
             # 规则 3：低照度且有人时自动开灯；光照回升后仅关闭由自动规则打开且仍为自动来源的灯。
             if auto_enabled and auto_cfg.get("autoLight"):
-                lux_devs = [d for d in room_devices if d["type"] == "lux"]
+                lux_devs = [d for d in room_devices
+                            if d["type"] == "lux" and d["state"].get("online", True)]
                 lights = [d for d in room_devices if d["type"] == "light" and d["id"] not in manual]
-                if lux_devs and lights:
+                if lux_devs and lights and presence_known:
                     lux = min(float(d["state"].get("lux") or 0) for d in lux_devs)
                     threshold = float(auto_cfg["lightLuxThreshold"])
                     hyst = float(auto_cfg["lightHysteresis"])
